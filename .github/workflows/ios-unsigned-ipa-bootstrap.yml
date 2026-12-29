@@ -1,0 +1,51 @@
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    name: Build unsigned .ipa
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Locate and extract uploaded source zip
+        run: |
+          ZIP_FILE="$(ls *.zip 2>/dev/null | head -n 1)"
+          if [ -z "$ZIP_FILE" ]; then
+            echo "No .zip file found at the repository root."
+            exit 1
+          fi
+          echo "Using $ZIP_FILE"
+          mkdir -p project
+          unzip -q -o "$ZIP_FILE" -d project
+          test -f project/pubspec.yaml
+          test -f project/scripts/build_unsigned_ipa.sh
+          ls -la project
+
+      - name: Select latest stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.7'
+          channel: stable
+          cache: true
+
+      - name: Build unsigned IPA
+        working-directory: project
+        run: bash scripts/build_unsigned_ipa.sh
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-Reader-unsigned-IPA
+          path: project/build/ios/ipa/*.ipa
+          if-no-files-found: error

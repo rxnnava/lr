@@ -1,0 +1,56 @@
+name: lumen_reader
+description: "Athena - a calm reader with natural voices."
+publish_to: 'none'
+version: 1.6.0+6
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: 1.0.8
+  webview_flutter: 4.14.1
+  webview_flutter_wkwebview: 3.26.1
+  shared_preferences: 2.5.5
+  shared_preferences_foundation: 2.5.7
+  path_provider: 2.1.6
+  path_provider_foundation: 2.6.0
+  just_audio: 0.10.6
+  audio_session: 0.2.4
+  wakelock_plus: 1.7.0
+  flutter_tts: 4.2.5
+  package_info_plus: 10.2.1
+  http: 1.6.0
+  crypto: 3.0.7
+  uuid: 4.5.2
+  scrollable_positioned_list: 0.3.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  shaders:
+    - shaders/liquid_glass.frag
+  assets:
+    - assets/readability.js
+  fonts:
+    - family: Newsreader
+      fonts:
+        - asset: assets/fonts/Newsreader-Regular.ttf
+        - asset: assets/fonts/Newsreader-Italic.ttf
+          style: italic
+        - asset: assets/fonts/Newsreader-Bold.ttf
+          weight: 700
+    - family: New York
+      fonts:
+        - asset: assets/fonts/NewYork/NewYorkMedium-Regular.otf
+        - asset: assets/fonts/NewYork/NewYorkMedium-RegularItalic.otf
+          style: italic
+        - asset: assets/fonts/NewYork/NewYorkMedium-Medium.otf
+          weight: 500
+        - asset: assets/fonts/NewYork/NewYorkMedium-Bold.otf
+          weight: 700

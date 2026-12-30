@@ -1,0 +1,1325 @@
+// ignore_for_file: prefer_interpolation_to_compose_strings, depend_on_referenced_packages
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:lumen_reader/core/app_controller.dart';
+import 'package:lumen_reader/core/callum_tts.dart';
+import 'package:lumen_reader/core/chatterbox_tts.dart';
+import 'package:lumen_reader/core/edge_tts.dart';
+import 'package:lumen_reader/core/gradio_tts.dart';
+import 'package:lumen_reader/core/kitten_tts.dart';
+import 'package:lumen_reader/core/playback.dart';
+import 'package:lumen_reader/core/scope.dart';
+import 'package:lumen_reader/core/supertonic_tts.dart';
+import 'package:lumen_reader/core/wav_join.dart';
+import 'package:lumen_reader/core/word_timing.dart';
+import 'package:lumen_reader/main.dart';
+import 'package:lumen_reader/models.dart';
+import 'package:lumen_reader/screens/reader_screen.dart';
+import 'package:lumen_reader/theme.dart';
+import 'package:lumen_reader/widgets/glass.dart';
+import 'package:lumen_reader/widgets/native_glass.dart';
+
+Book _book(String id, {List<String>? paragraphs}) => Book(
+      id: id,
+      title: 'Book $id',
+      source: BookSource.text,
+      paragraphs: paragraphs ?? const ['One.', 'Two.', 'Three.'],
+    );
+
+/// Builds a minimal 16-bit mono PCM WAV with [samples] sample frames.
+Uint8List _wav(int samples, {int rate = 24000}) {
+  final dataLen = samples * 2;
+  final b = BytesBuilder();
+  void le32(int v) => b.add([v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff]);
+  b.add('RIFF'.codeUnits);
+  le32(36 + dataLen);
+  b.add('WAVE'.codeUnits);
+  b.add('fmt '.codeUnits);
+  le32(16);
+  b.add([1, 0, 1, 0]);
+  le32(rate);
+  le32(rate * 2);
+  b.add([2, 0, 16, 0]);
+  b.add('data'.codeUnits);
+  le32(dataLen);
+  b.add(List<int>.generate(dataLen, (i) => (i * 7) & 0xff));
+  return b.takeBytes();
+}
+
+int _le32(Uint8List b, int off) => b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24);
+
+const _gradioBase = 'https://kittenml-kittentts-demo.hf.space';
+
+/// Global position of the centre of character [index] inside the rendered
+/// paragraph [paragraph] (used to aim taps at a specific word).
+Offset _charCenter(WidgetTester tester, String paragraph, int index) {
+  final render = tester.renderObject<RenderParagraph>(
+    find.descendant(of: find.text(paragraph), matching: find.byType(RichText)),
+  );
+  final box = render.getBoxesForSelection(TextSelection(baseOffset: index, extentOffset: index + 1)).first;
+  final rect = Rect.fromLTRB(box.left, box.top, box.right, box.bottom);
+  return render.localToGlobal(rect.center);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  group('Word timing', () {
+    test('wordSpans finds words, keeps apostrophes and skips punctuation', () {
+      final spans = wordSpans("Hello, brave new world! Don't stop.");
+      expect(spans.length, 6);
+      expect(spans.map((s) => s.index).toList(), [0, 1, 2, 3, 4, 5]);
+      const text = "Hello, brave new world! Don't stop.";
+      expect(spans.map((s) => text.substring(s.start, s.end)).toList(), ['Hello', 'brave', 'new', 'world', "Don't", 'stop']);
+      // Trailing punctuation travels with its word; whitespace is skipped.
+      expect(spans.map((s) => text.substring(s.start, s.cutEnd)).toList(), ['Hello,', 'brave', 'new', 'world!', "Don't", 'stop.']);
+      expect(wordSpans('   ...  '), isEmpty);
+    });
+
+    test('snapToWordEnd never cuts inside a word', () {
+      const text = 'Hello brave world';
+      expect(snapToWordEnd(text, 0), 0);
+      expect(snapToWordEnd(text, 3), 0); // inside "Hello"
+      expect(snapToWordEnd(text, 5), 5); // end of "Hello"
+      expect(snapToWordEnd(text, 8), 6); // "Hello " but not into "brave"
+      expect(snapToWordEnd(text, 10), 6);
+      expect(snapToWordEnd(text, 11), 11);
+      expect(snapToWordEnd(text, 13), 12);
+      expect(snapToWordEnd(text, 17), 17);
+      expect(snapToWordEnd(text, 999), text.length);
+      // Safe cuts are word starts and word ends including trailing punctuation,
+      // so "two." can never be split into "two" and ".".
+      expect(snapToWordEnd('Para two.', 5), 5);
+      expect(snapToWordEnd('Para two.', 6), 5);
+      expect(snapToWordEnd('Para two.', 8), 5); // inside "two." -> back to "two"
+      expect(snapToWordEnd('Para two.', 9), 9); // whole "two." including the full stop
+      expect(snapToWordEnd('Para two.', 4), 4);
+      expect(snapToWordEnd('Para two.', 3), 0);
+      expect(snapToWordEnd('   ', 2), 0);
+      // A cut that carries punctuation is always legal for its own word.
+      for (final cut in [4, 5, 9]) {
+        expect(snapToWordEnd('Para two.', cut), cut);
+      }
+    });
+
+    test('wordIndexAtCut and normalizeWord', () {
+      final spans = wordSpans('Alpha beta gamma');
+      expect(wordIndexAtCut(spans, 0), -1);
+      expect(wordIndexAtCut(spans, 4), -1);
+      expect(wordIndexAtCut(spans, 5), 0);
+      expect(wordIndexAtCut(spans, 10), 1);
+      expect(wordIndexAtCut(spans, 100), 2);
+      expect(normalizeWord("Don't,"), 'dont');
+      expect(normalizeWord('Café!'), 'café');
+    });
+
+    test('punctuation stays attached to its word in measured timelines', () {
+      const text = 'Wait, "stop." Now go!';
+      final tl = WordTimeline.fromTimings(text, const [
+        WordTiming(startMs: 0, endMs: 300, text: 'Wait'),
+        WordTiming(startMs: 350, endMs: 800, text: 'stop'),
+        WordTiming(startMs: 900, endMs: 1100, text: 'Now'),
+        WordTiming(startMs: 1150, endMs: 1400, text: 'go'),
+      ])!;
+      expect(tl.cutChars, [5, 13, 17, 21]);
+      expect(tl.cutChars.map((c) => text.substring(0, c)).toList(), [
+        'Wait,',
+        'Wait, "stop."',
+        'Wait, "stop." Now',
+        'Wait, "stop." Now go!',
+      ]);
+      // The previous word, punctuation and all, stays lit until the next starts.
+      expect(tl.charsAtMs(0), 5);
+      expect(tl.charsAtMs(300), 5);
+      expect(tl.charsAtMs(349), 5);
+      expect(tl.charsAtMs(350), 13);
+      expect(tl.charsAtMs(899), 13);
+      expect(tl.charsAtMs(900), 17);
+      expect(tl.charsAtMs(1149), 17);
+      expect(tl.charsAtMs(1150), 21);
+      expect(tl.charsAtMs(5000), 21);
+      // Every cut is also a legal whole-word cut for snapping.
+      for (final cut in tl.cutChars) {
+        expect(snapToWordEnd(text, cut), cut);
+      }
+    });
+
+    test('wordCutAtEnd maps on-device word ends onto punctuation-inclusive cuts', () {
+      const text = 'Hello, brave world!';
+      expect(wordCutAtEnd(text, 0), 0);
+      expect(wordCutAtEnd(text, 4), 0); // "Hello" not finished yet
+      expect(wordCutAtEnd(text, 5), 6); // "Hello" -> "Hello,"
+      expect(wordCutAtEnd(text, 6), 6);
+      expect(wordCutAtEnd(text, 11), 6); // inside "brave"
+      expect(wordCutAtEnd(text, 12), 12); // "brave"
+      expect(wordCutAtEnd(text, 13), 12); // inside "world"
+      expect(wordCutAtEnd(text, 18), 19); // "world" -> "world!"
+      expect(wordCutAtEnd(text, 99), 19);
+      expect(wordCutAtEnd('...', 3), 0);
+    });
+
+    test('wordIndexAtChar and wordStartAtChar pick the nearest word for a tap', () {
+      const text = 'Hello, brave world!';
+      expect(wordIndexAtChar(text, 0), 0);
+      expect(wordIndexAtChar(text, 4), 0);
+      expect(wordIndexAtChar(text, 5), 0); // on the comma -> still "Hello"
+      expect(wordIndexAtChar(text, 6), 1); // space after the comma -> closer to "brave"
+      expect(wordIndexAtChar(text, 7), 1);
+      expect(wordIndexAtChar(text, 11), 1);
+      expect(wordIndexAtChar(text, 12), 1); // tie -> earlier word
+      expect(wordIndexAtChar(text, 13), 2);
+      expect(wordIndexAtChar(text, 18), 2);
+      expect(wordIndexAtChar(text, 40), 2);
+      expect(wordStartAtChar(text, 5), 0);
+      expect(wordStartAtChar(text, 6), 7);
+      expect(wordStartAtChar(text, 12), 7);
+      expect(wordStartAtChar(text, 13), 13);
+      expect(wordStartAtChar(text, 40), 13);
+      expect(wordIndexAtChar('  ... ', 3), -1);
+      expect(wordStartAtChar('  ... ', 3), 0);
+      expect(wordStartAtChar('', 0), 0);
+    });
+
+    test('estimate gives punctuation pauses to the word before them', () {
+      // "End." keeps the highlight, full stop included, through the pause.
+      final tl = WordTimeline.estimate('End. Next', 1000);
+      expect(tl.cutChars, [4, 9]);
+      expect(tl.startMs.first, 0);
+      expect(tl.startMs[1], inExclusiveRange(500, 1000));
+      expect(tl.endMs[1], 1000);
+      expect(tl.charsAtMs(tl.startMs[1] - 1), 4);
+      expect(tl.charsAtMs(tl.startMs[1]), 9);
+    });
+
+    test('decimals and thousands separators stay inside one word', () {
+      const text = 'Add 3.14 now, then 1,000 more.';
+      final spans = wordSpans(text);
+      expect(spans.map((s) => text.substring(s.start, s.end)).toList(), ['Add', '3.14', 'now', 'then', '1,000', 'more']);
+      expect(text.substring(spans[1].start, spans[1].cutEnd), '3.14');
+      expect(text.substring(spans[2].start, spans[2].cutEnd), 'now,');
+      expect(text.substring(spans[5].start, spans[5].cutEnd), 'more.');
+      expect(WordTimeline.estimate('Add 3.14 now', 1500).wordCount, 3);
+    });
+
+    test('WordTimeline.fromTimings maps real word boundaries to whole-word cuts', () {
+      const text = 'Hello brave world';
+      final timings = const [
+        WordTiming(startMs: 100, endMs: 400, text: 'Hello'),
+        WordTiming(startMs: 420, endMs: 800, text: 'brave'),
+        WordTiming(startMs: 820, endMs: 1200, text: 'world'),
+      ];
+      final tl = WordTimeline.fromTimings(text, timings)!;
+      expect(tl.measured, isTrue);
+      expect(tl.wordCount, 3);
+      expect(tl.cutChars, [5, 11, 17]);
+      expect(tl.charsAtMs(0), 0);
+      expect(tl.charsAtMs(99), 0);
+      expect(tl.charsAtMs(100), 5);
+      expect(tl.charsAtMs(419), 5);
+      expect(tl.charsAtMs(420), 11);
+      expect(tl.charsAtMs(900), 17);
+      expect(tl.charsAtMs(5000), 17);
+      // Never a cut in the middle of a word.
+      for (final cut in tl.cutChars) {
+        expect(snapToWordEnd(text, cut), cut);
+      }
+    });
+
+    test('WordTimeline.fromTimings tolerates mismatched timings and returns null when hopeless', () {
+      const text = 'Hello brave world';
+      // Missing the last word: the tail highlights with the previous word.
+      final partial = WordTimeline.fromTimings(text, const [
+        WordTiming(startMs: 0, endMs: 300, text: 'Hello'),
+        WordTiming(startMs: 310, endMs: 600, text: 'brave'),
+      ]);
+      expect(partial, isNotNull);
+      expect(partial!.cutChars, [5, 11, 17]);
+      expect(partial.measured, isTrue);
+      // Completely unrelated timings fall back to the estimate.
+      expect(WordTimeline.fromTimings(text, const [WordTiming(startMs: 0, endMs: 100, text: 'zzz')]), isNull);
+      expect(WordTimeline.fromTimings('', const [WordTiming(startMs: 0, endMs: 100, text: 'a')]), isNull);
+    });
+
+    test('WordTimeline.estimate is weighted, measured=false and needs a real duration', () {
+      const text = 'Short. A much longer sentence follows here';
+      final tl = WordTimeline.estimate(text, 4000);
+      expect(tl.isEmpty, isFalse);
+      expect(tl.measured, isFalse);
+      final spans = wordSpans(text);
+      expect(tl.wordCount, spans.length);
+      expect(tl.cutChars, spans.map((s) => s.cutEnd).toList());
+      expect(tl.startMs.first, 0);
+      expect(tl.endMs.last, 4000);
+      // Starts never go backwards and every word ends on its own cut.
+      for (var i = 0; i < tl.wordCount; i++) {
+        expect(tl.endMs[i], greaterThanOrEqualTo(tl.startMs[i]));
+        if (i > 0) expect(tl.startMs[i], greaterThanOrEqualTo(tl.startMs[i - 1]));
+      }
+      expect(tl.charsAtMs(0), tl.cutChars.first);
+      // No duration yet -> nothing highlighted.
+      expect(WordTimeline.estimate(text, 0).isEmpty, isTrue);
+      expect(WordTimeline.estimate(text, 100).isEmpty, isTrue);
+      expect(WordTimeline.estimate('   ', 4000).isEmpty, isTrue);
+    });
+
+    test('WordTiming JSON round-trips through the sidecar format', () {
+      final list = const [
+        WordTiming(startMs: 0, endMs: 375, text: 'Hello'),
+        WordTiming(startMs: 400, endMs: 800, text: 'world'),
+      ];
+      final decoded = jsonDecode(jsonEncode(list.map((w) => w.toJson()).toList()));
+      final back = WordTiming.parseList(decoded);
+      expect(back.length, 2);
+      expect(back[0].startMs, 0);
+      expect(back[0].endMs, 375);
+      expect(back[0].text, 'Hello');
+      expect(back[1].startMs, 400);
+      expect(back[1].endMs, 800);
+      // Malformed entries are skipped instead of throwing.
+      final messy = WordTiming.parseList([
+        {'s': 10, 'e': 5, 't': 'x'},
+        {'s': 'nope', 'e': 3},
+        'junk',
+        {'s': 20, 'e': 30},
+      ]);
+      expect(messy.length, 2);
+      expect(messy[0].endMs, 10); // clamped to the start
+      expect(messy[1].endMs, 30);
+      expect(WordTiming.parseList({'not': 'a list'}), isEmpty);
+    });
+  });
+
+  group('Edge word boundaries', () {
+    test('parseMetadata converts 100 ns ticks to milliseconds and keeps word order', () {
+      final payload = jsonEncode({
+        'Metadata': [
+          {
+            'Type': 'WordBoundary',
+            'Data': {
+              'Offset': 1000000,
+              'Duration': 3750000,
+              'text': {'Text': 'Hello', 'Length': 5, 'BoundaryType': 'WordBoundary'},
+            },
+          },
+          {
+            'Type': 'SentenceBoundary',
+            'Data': {'Offset': 0, 'Duration': 1000, 'text': {'Text': 'ignored'}},
+          },
+          {
+            'Type': 'WordBoundary',
+            'Data': {'Offset': 5000000, 'Duration': 2500000, 'text': {'Text': 'world'}},
+          },
+          {
+            'Type': 'WordBoundary',
+            'Data': {'Offset': 6000000, 'Duration': 2500000, 'text': {'Text': 'earlier'}},
+          },
+        ],
+      });
+      final words = EdgeTts.parseMetadata(payload);
+      expect(words.length, 3);
+      expect(words[0].text, 'Hello');
+      expect(words[0].startMs, 100);
+      expect(words[0].endMs, 475);
+      expect(words[1].text, 'world');
+      expect(words[1].startMs, 500);
+      expect(words[1].endMs, 750);
+      expect(words[2].text, 'earlier');
+      expect(words[2].startMs, 600);
+      expect(words[2].endMs, 850);
+      expect(EdgeTts.parseMetadata('not json'), isEmpty);
+      expect(EdgeTts.parseMetadata('{"Metadata":"nope"}'), isEmpty);
+    });
+
+    test('parsed boundaries drive a measured timeline for the reader', () {
+      const text = 'Hello world';
+      final payload = jsonEncode({
+        'Metadata': [
+          {
+            'Type': 'WordBoundary',
+            'Data': {'Offset': 1000000, 'Duration': 3750000, 'text': {'Text': 'Hello'}},
+          },
+          {
+            'Type': 'WordBoundary',
+            'Data': {'Offset': 5000000, 'Duration': 2500000, 'text': {'Text': 'world'}},
+          },
+        ],
+      });
+      final tl = WordTimeline.fromTimings(text, EdgeTts.parseMetadata(payload))!;
+      expect(tl.measured, isTrue);
+      expect(tl.cutChars, [5, 11]);
+      expect(tl.charsAtMs(350), 5);
+      expect(tl.charsAtMs(50), 0);
+      expect(tl.charsAtMs(520), 11);
+    });
+  });
+
+  group('splitForTts', () {
+    test('returns short text as a single piece and ignores blank text', () {
+      expect(splitForTts('   ', 100), isEmpty);
+      expect(splitForTts('Short and sweet.', 100), ['Short and sweet.']);
+    });
+
+    test('prefers sentence boundaries and keeps every piece within the limit', () {
+      const s1 = 'The quick brown fox jumps over the lazy dog.';
+      const s2 = 'Then it rests under the tall green tree for a while.';
+      final pieces = splitForTts(s1 + ' ' + s2, 60);
+      expect(pieces.length, 2);
+      expect(pieces[0], s1);
+      expect(pieces[1], s2);
+      for (final p in pieces) {
+        expect(p.length, lessThanOrEqualTo(60));
+      }
+      expect(pieces.join(' '), s1 + ' ' + s2);
+    });
+
+    test('splits long sentences at word boundaries only', () {
+      const words = 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu';
+      final parts = splitForTts(words, 20);
+      expect(parts.length, greaterThan(2));
+      for (final p in parts) {
+        expect(p.length, lessThanOrEqualTo(20));
+        expect(p, p.trim());
+        expect(words.contains(p), isTrue);
+      }
+      expect(parts.join(' '), words);
+      // A single word longer than the limit is cut, never dropped.
+      final long = splitForTts('a ' + 'x' * 30 + ' b', 20);
+      expect(long.join('').replaceAll(' ', '').length, 32);
+    });
+  });
+
+  group('joinWav', () {
+    test('concatenates matching PCM clips into one valid RIFF file', () {
+      final a = _wav(10);
+      final b = _wav(20);
+      final joined = joinWav([a, b])!;
+      expect(joined.length, 44 + 60);
+      expect(String.fromCharCodes(joined.sublist(0, 4)), 'RIFF');
+      expect(String.fromCharCodes(joined.sublist(8, 12)), 'WAVE');
+      expect(_le32(joined, 4), joined.length - 8);
+      expect(_le32(joined, 40), 60);
+      expect(joined.sublist(44, 64), a.sublist(44));
+      expect(joined.sublist(64), b.sublist(44));
+    });
+
+    test('rejects mismatched formats, non-WAV data and empty input', () {
+      expect(joinWav([_wav(5, rate: 24000), _wav(5, rate: 16000)]), isNull);
+      expect(joinWav([Uint8List.fromList([1, 2, 3, 4])]), isNull);
+      expect(joinWav([_wav(5), Uint8List.fromList([0, 0, 0, 0])]), isNull);
+      expect(joinWav([]), isNull);
+      final a = _wav(5);
+      expect(joinWav([a]), same(a));
+    });
+  });
+
+  group('GradioSpace', () {
+    http.Response sse(String body) => http.Response(body, 200, headers: {'content-type': 'text/event-stream'});
+
+    test('runs the call, follows the event stream, sends the token and downloads the clip', () async {
+      final audio = Uint8List.fromList(List<int>.generate(64, (i) => i));
+      final seen = <String>[];
+      String? auth;
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        seen.add(request.method + ' ' + url);
+        if (request.method == 'POST' && url == _gradioBase + '/gradio_api/call/synthesize') {
+          auth = request.headers['Authorization'];
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expect(body['data'], ['Hello', 'kitten-tts-2', 'henry_en', 1.0, 'en']);
+          return http.Response(jsonEncode({'event_id': 'evt1'}), 200);
+        }
+        if (request.method == 'GET' && url == _gradioBase + '/gradio_api/call/synthesize/evt1') {
+          return sse(
+            'event: generating\n'
+            'data: null\n\n'
+            'event: complete\n'
+            'data: [null, {"path":"/tmp/out.wav","url":"' + _gradioBase + '/gradio_api/file=/tmp/out.wav","meta":{"_type":"gradio.FileData"}}]\n\n',
+          );
+        }
+        if (url == _gradioBase + '/gradio_api/file=/tmp/out.wav') {
+          return http.Response.bytes(audio, 200);
+        }
+        return http.Response('not found', 404);
+      });
+      final res = await GradioSpace.run(
+        baseUrl: _gradioBase,
+        apiName: 'synthesize',
+        data: ['Hello', 'kitten-tts-2', 'henry_en', 1.0, 'en'],
+        label: 'Kitten TTS 2',
+        token: 'hf_secret',
+        client: client,
+      );
+      expect(res.bytes, audio);
+      expect(auth, 'Bearer hf_secret');
+      expect(seen, [
+        'POST ' + _gradioBase + '/gradio_api/call/synthesize',
+        'GET ' + _gradioBase + '/gradio_api/call/synthesize/evt1',
+        'GET ' + _gradioBase + '/gradio_api/file=/tmp/out.wav',
+      ]);
+    });
+
+    test('no token means no Authorization header', () async {
+      String? auth = 'unset';
+      final client = MockClient((request) async {
+        auth = request.headers['Authorization'];
+        if (request.url.path.endsWith('/synthesize')) return http.Response(jsonEncode({'event_id': 'e'}), 200);
+        if (request.url.path.endsWith('/e')) return sse('event: complete\ndata: [null]\n\n');
+        return http.Response('x', 200);
+      });
+      await expectLater(
+        GradioSpace.run(baseUrl: _gradioBase, apiName: 'synthesize', data: ['x'], label: 'Kitten TTS 2', client: client),
+        throwsA(isA<GradioTtsException>()),
+      );
+      expect(auth, isNull);
+    });
+
+    test('ZeroGPU quota errors are explained per engine and token state', () async {
+      const quota = 'You have exceeded your ZeroGPU runs limit. Authenticate with a Hugging Face token to continue.';
+      MockClient failing(String event) => MockClient((request) async {
+            if (request.method == 'POST') return http.Response(jsonEncode({'event_id': 'e1'}), 200);
+            return sse('event: ' + event + '\ndata: ' + jsonEncode({'error': quota}) + '\n\n');
+          });
+
+      await expectLater(
+        GradioSpace.run(baseUrl: _gradioBase, apiName: 'generate', data: [], label: 'Chatterbox Turbo', freeGpu: true, client: failing('error')),
+        throwsA(isA<GradioTtsException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('no anonymous GPU quota'), contains('Hugging Face token'), contains('Kitten TTS 2')),
+        )),
+      );
+      await expectLater(
+        GradioSpace.run(baseUrl: _gradioBase, apiName: 'generate', data: [], label: 'Chatterbox Turbo', freeGpu: true, token: 'hf_x', client: failing('error')),
+        throwsA(isA<GradioTtsException>().having((e) => e.message, 'message', contains('out of GPU quota'))),
+      );
+      // A plain data frame with an error object is handled the same way.
+      await expectLater(
+        GradioSpace.run(baseUrl: _gradioBase, apiName: 'synthesize', data: [], label: 'Kitten TTS 2', client: failing('generating')),
+        throwsA(isA<GradioTtsException>().having((e) => e.message, 'message', contains('free server quota'))),
+      );
+      // Non-quota errors keep the server message.
+      final other = MockClient((request) async {
+        if (request.method == 'POST') return http.Response(jsonEncode({'event_id': 'e1'}), 200);
+        return sse('event: error\ndata: ' + jsonEncode({'error': 'Voice not found'}) + '\n\n');
+      });
+      await expectLater(
+        GradioSpace.run(baseUrl: _gradioBase, apiName: 'synthesize', data: [], label: 'Kitten TTS 2', client: other),
+        throwsA(isA<GradioTtsException>().having((e) => e.message, 'message', contains('Voice not found'))),
+      );
+    });
+
+    test('HTTP status and unexpected audio hosts produce friendly errors', () async {
+      final busy = MockClient((request) async => http.Response('busy', 503));
+      await expectLater(
+        GradioSpace.run(baseUrl: _gradioBase, apiName: 'synthesize', data: [], label: 'Kitten TTS 2', client: busy),
+        throwsA(isA<GradioTtsException>().having((e) => e.message, 'message', contains('waking up or busy'))),
+      );
+      final evil = MockClient((request) async {
+        if (request.method == 'POST') return http.Response(jsonEncode({'event_id': 'e1'}), 200);
+        if (request.url.path.endsWith('/e1')) {
+          return sse('event: complete\ndata: [null, {"path":"/x.wav","url":"https://evil.example/x.wav"}]\n\n');
+        }
+        return http.Response('nope', 404);
+      });
+      await expectLater(
+        GradioSpace.run(baseUrl: _gradioBase, apiName: 'synthesize', data: [], label: 'Kitten TTS 2', client: evil),
+        throwsA(isA<GradioTtsException>().having((e) => e.message, 'message', contains('unexpected audio address'))),
+      );
+      final noAudio = MockClient((request) async {
+        if (request.method == 'POST') return http.Response(jsonEncode({'event_id': 'e1'}), 200);
+        return sse('event: complete\ndata: ["The Space is asleep"]\n\n');
+      });
+      await expectLater(
+        GradioSpace.run(baseUrl: _gradioBase, apiName: 'synthesize', data: ['Hi'], label: 'Kitten TTS 2', client: noAudio),
+        throwsA(isA<GradioTtsException>().having((e) => e.message, 'message', allOf(contains('returned no audio'), contains('The Space is asleep')))),
+      );
+    });
+  });
+
+  group('Free human-like voices', () {
+    test('voice catalogues expose the free engines', () {
+      expect(KittenTts.voices.length, 100);
+      expect(KittenTts.voices.any((v) => v.id == 'henry_en' && v.name == 'Henry'), isTrue);
+      expect(KittenTts.voices.any((v) => v.id == 'victoria_en' && v.name == 'Victoria'), isTrue);
+      expect(KittenTts.voices.any((v) => v.id == 'saoirse_en'), isTrue);
+      expect(KittenTts.voices.map((v) => v.id).toSet().length, KittenTts.voices.length);
+      expect(KittenTts.isKnownVoice('henry_en'), isTrue);
+      expect(KittenTts.isKnownVoice('nope_en'), isFalse);
+
+      expect(SupertonicTts.voices.length, 10);
+      expect(SupertonicTts.voices.first.id, 'M1');
+      expect(SupertonicTts.voices.first.name, 'Male 1');
+      expect(SupertonicTts.voices.any((v) => v.id == 'F5' && v.name == 'Female 5' && v.gender == 'Female'), isTrue);
+
+      expect(ChatterboxTts.voices.length, 1);
+      expect(ChatterboxTts.voices.first.id, 'turbo');
+      expect(ChatterboxTts.voices.first.engine, 'chatterbox');
+      // The payload mirrors the Space's /generate signature (no reference audio).
+      expect(ChatterboxTts.payload('Hi there'), ['Hi there', null, 0.8, 0, 0.0, 0.95, 1000, 1.2, true]);
+    });
+
+    test('Callum-like is a free tuned Edge preset that persists and keeps speed in the player', () async {
+      expect(CallumTts.presets.map((p) => p.id).toList(), ['warm', 'deep', 'calm']);
+      expect(CallumTts.presets.map((p) => p.name).toList(), ['Warm Narrator', 'Deep Narrator', 'Calm Narrator']);
+      expect(CallumTts.voices.length, 3);
+      expect(CallumTts.voices.every((v) => v.engine == 'callum' && v.callumLike && v.gender == 'Male'), isTrue);
+      expect(CallumTts.presetById('nope').id, 'warm');
+
+      final ssml = CallumTts.buildSsml('Hello there', CallumTts.presetById('warm'));
+      expect(ssml, contains('en-GB-RyanNeural'));
+      expect(ssml, contains('rate="-7%"'));
+      expect(ssml, contains('pitch="-8Hz"'));
+      expect(ssml, contains('Hello there'));
+      expect(CallumTts.buildSsml('Hi', CallumTts.presetById('deep')), allOf(contains('rate="-12%"'), contains('pitch="-16Hz"')));
+
+      final app = AppController();
+      await app.load();
+      app.setEngine('callum');
+      expect(app.activeEngineLabel, 'Callum-like');
+      expect(app.activeVoiceLabel, 'Warm Narrator');
+      expect(app.engineSupportsPitch, isFalse);
+      expect(app.pitchLabel, 'Not supported');
+      expect(app.pitchSupportNote, contains('own pitch and pace'));
+      expect(app.engineUsesNativeSpeed, isFalse);
+
+      app.selectCallumVoice(CallumTts.voices[1]);
+      expect(app.engine, 'callum');
+      expect(app.callumPresetId, 'deep');
+      expect(app.callumPresetName, 'Deep Narrator');
+      expect(app.activeVoiceLabel, 'Deep Narrator');
+      expect(app.activeSpeed, 1.0);
+      app.setActiveSpeed(1.4);
+      expect(app.cloudSpeed, 1.4);
+      expect(app.activeSpeed, 1.4);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('lumen.v2.engine'), 'callum');
+      expect(prefs.getString('lumen.v2.callumVoice'), 'deep');
+      expect(prefs.getString('lumen.v2.callumVoiceName'), 'Deep Narrator');
+      expect(prefs.getDouble('lumen.v2.cloudSpeed'), 1.4);
+
+      final again = AppController();
+      await again.load();
+      expect(again.engine, 'callum');
+      expect(again.callumPresetId, 'deep');
+      expect(again.callumPresetName, 'Deep Narrator');
+      expect(again.activeVoiceLabel, 'Deep Narrator');
+      expect(again.activeEngineLabel, 'Callum-like');
+    });
+
+    test('engines without native speed parameters play at 1.0 and scale in the player', () async {
+      final app = AppController();
+      await app.load();
+      expect(app.engine, 'edge');
+      expect(app.engineUsesNativeSpeed, isTrue);
+
+      for (final id in ['kitten', 'supertonic', 'chatterbox']) {
+        app.setEngine(id);
+        expect(app.engineUsesNativeSpeed, isFalse, reason: id);
+        expect(app.activeSpeed, 1.0);
+        expect(app.pitchSupportNote, contains('no pitch control'));
+      }
+      app.setEngine('kitten');
+      app.setActiveSpeed(1.5);
+      expect(app.cloudSpeed, 1.5);
+      expect(app.activeSpeed, 1.5);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getDouble('lumen.v2.cloudSpeed'), 1.5);
+      // One shared cloud speed for all three Space engines.
+      app.setEngine('chatterbox');
+      expect(app.activeSpeed, 1.5);
+      app.setActiveSpeed(3.0);
+      expect(app.cloudSpeed, 2.0); // clamped
+
+      app.setEngine('kokoro');
+      expect(app.engineUsesNativeSpeed, isTrue);
+      app.setActiveSpeed(1.25);
+      expect(app.kokoroSpeed, 1.25);
+      expect(app.cloudSpeed, 2.0);
+    });
+
+    test('voice choice, engine and Hugging Face token persist across reloads', () async {
+      final app = AppController();
+      await app.load();
+      app.selectKittenVoice(KittenTts.voices.firstWhere((v) => v.id == 'victoria_en'));
+      expect(app.engine, 'kitten');
+      expect(app.activeVoiceLabel, 'Victoria');
+      expect(app.activeEngineLabel, 'Kitten TTS 2');
+
+      app.selectSupertonicVoice(SupertonicTts.voices.firstWhere((v) => v.id == 'F2'));
+      expect(app.engine, 'supertonic');
+      expect(app.activeVoiceLabel, 'Female 2');
+      expect(app.activeEngineLabel, 'Supertonic 3');
+
+      app.selectChatterboxVoice(ChatterboxTts.voices.first);
+      expect(app.engine, 'chatterbox');
+      expect(app.activeEngineLabel, 'Chatterbox Turbo');
+
+      app.setHfToken('  hf_testtoken  ');
+      expect(app.hfToken, 'hf_testtoken');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('lumen.v2.hfToken'), 'hf_testtoken');
+      expect(prefs.getString('lumen.v2.kittenVoice'), 'victoria_en');
+      expect(prefs.getString('lumen.v2.supertonicVoice'), 'F2');
+
+      final again = AppController();
+      await again.load();
+      expect(again.engine, 'chatterbox');
+      expect(again.kittenVoice, 'victoria_en');
+      expect(again.kittenVoiceName, 'Victoria');
+      expect(again.supertonicVoice, 'F2');
+      expect(again.supertonicVoiceName, 'Female 2');
+      expect(again.chatterboxVoice, 'turbo');
+      expect(again.hfToken, 'hf_testtoken');
+
+      again.setHfToken('');
+      expect(again.hfToken, '');
+      expect(prefs.getString('lumen.v2.hfToken'), isNull);
+    });
+
+    test('unknown engine ids fall back to Edge and pitch stays unsupported for the new engines', () async {
+      SharedPreferences.setMockInitialValues({'lumen.v2.engine': 'made-up'});
+      final app = AppController();
+      await app.load();
+      expect(app.engine, 'edge');
+      for (final id in ['kokoro', 'kitten', 'supertonic', 'chatterbox']) {
+        app.setEngine(id);
+        expect(app.engineSupportsPitch, isFalse, reason: id);
+        expect(app.pitchLabel, 'Not supported');
+        expect(app.pitchSupportNote, contains('no pitch control'));
+      }
+      app.setEngine('edge');
+      expect(app.engineSupportsPitch, isTrue);
+    });
+  });
+
+  group('Sleep timer', () {
+    test('timed sleep timer exposes its end time and clears itself when it fires', () {
+      fakeAsync((async) {
+        final playback = PlaybackController(enableAudio: false);
+        expect(playback.hasSleepTimer, isFalse);
+        expect(playback.sleepTimerEndsAt, isNull);
+        expect(playback.sleepTimerMinutes, isNull);
+        expect(playback.sleepTimerRemaining, isNull);
+
+        playback.setSleepTimer(const Duration(minutes: 15));
+        expect(playback.hasSleepTimer, isTrue);
+        expect(playback.sleepTimerMinutes, 15);
+        expect(playback.sleepAtParagraphEnd, isFalse);
+        final end = playback.sleepTimerEndsAt;
+        expect(end, isNotNull);
+        expect(end!.difference(DateTime.now()).inMinutes, inInclusiveRange(13, 15));
+        expect(playback.sleepTimerRemaining!.inMinutes, inInclusiveRange(13, 15));
+
+        async.elapse(const Duration(minutes: 14));
+        expect(playback.hasSleepTimer, isTrue);
+
+        // Fires at 15 minutes: playback pauses and the timer switches off.
+        async.elapse(const Duration(minutes: 1, seconds: 1));
+        expect(playback.hasSleepTimer, isFalse);
+        expect(playback.sleepTimerEndsAt, isNull);
+        expect(playback.sleepTimerMinutes, isNull);
+        expect(playback.isPlaying, isFalse);
+        playback.dispose();
+      });
+    });
+
+    test('end-of-paragraph mode and timed mode replace each other; Off and stop clear both', () {
+      fakeAsync((async) {
+        final playback = PlaybackController(enableAudio: false);
+        playback.setSleepAtParagraphEnd(true);
+        expect(playback.sleepAtParagraphEnd, isTrue);
+        expect(playback.hasSleepTimer, isTrue);
+        expect(playback.sleepTimerEndsAt, isNull);
+        expect(playback.sleepTimerMinutes, isNull);
+
+        playback.setSleepTimer(const Duration(minutes: 10));
+        expect(playback.sleepAtParagraphEnd, isFalse);
+        expect(playback.sleepTimerMinutes, 10);
+
+        playback.setSleepAtParagraphEnd(true);
+        expect(playback.sleepTimerMinutes, isNull);
+        expect(playback.sleepTimerEndsAt, isNull);
+        expect(playback.sleepAtParagraphEnd, isTrue);
+        // The cancelled timed timer must never fire later.
+        async.elapse(const Duration(minutes: 11));
+        expect(playback.sleepAtParagraphEnd, isTrue);
+
+        playback.setSleepTimer(null);
+        expect(playback.hasSleepTimer, isFalse);
+        expect(playback.sleepAtParagraphEnd, isFalse);
+
+        playback.setSleepTimer(const Duration(minutes: 5));
+        expect(playback.hasSleepTimer, isTrue);
+        playback.stop();
+        async.flushMicrotasks();
+        expect(playback.hasSleepTimer, isFalse);
+        expect(playback.sleepTimerMinutes, isNull);
+        async.elapse(const Duration(minutes: 6));
+        expect(playback.isPlaying, isFalse);
+        playback.dispose();
+      });
+    });
+
+    testWidgets('reader audio bar offers Off, 5-60 minutes and end of paragraph', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      controller.setReaderTheme('pureDark');
+      final playback = PlaybackController(enableAudio: false);
+      controller.addAndOpen(_book('sleep1', paragraphs: const ['Para zero.', 'Para one.', 'Para two.']));
+      controller.updateProgress('sleep1', 1);
+
+      // Mirror LumenApp: rebuild the scope whenever the playback controller notifies.
+      await tester.pumpWidget(AnimatedBuilder(
+        animation: Listenable.merge([controller, playback]),
+        builder: (_, _) => LumenScope(
+          app: controller,
+          playback: playback,
+          child: MaterialApp(theme: buildLumenTheme(Brightness.light), home: const ReaderScreen(bookId: 'sleep1')),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // Off state: just the moon icon, no end time.
+      expect(find.byIcon(Icons.bedtime_rounded), findsOneWidget);
+      expect(find.textContaining(RegExp(r'^\d{2}:\d{2}$')), findsNothing);
+
+      await tester.tap(find.byIcon(Icons.bedtime_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Sleep timer'), findsOneWidget);
+      expect(find.text('Off'), findsOneWidget);
+      for (final m in [5, 10, 15, 30, 45, 60]) {
+        expect(find.text(m.toString() + ' minutes'), findsOneWidget);
+      }
+      expect(find.text('End of paragraph'), findsOneWidget);
+
+      await tester.tap(find.text('15 minutes'));
+      await tester.pumpAndSettle();
+      expect(playback.sleepTimerMinutes, 15);
+      expect(playback.sleepTimerEndsAt, isNotNull);
+      final end = playback.sleepTimerEndsAt!;
+      final clock = end.hour.toString().padLeft(2, '0') + ':' + end.minute.toString().padLeft(2, '0');
+      expect(find.text(clock), findsOneWidget);
+      expect(find.text('Sleep timer'), findsNothing);
+
+      await tester.tap(find.byIcon(Icons.bedtime_rounded));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('End of paragraph'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('End of paragraph'));
+      await tester.pumpAndSettle();
+      expect(playback.sleepAtParagraphEnd, isTrue);
+      expect(playback.sleepTimerMinutes, isNull);
+      expect(find.text('End'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.bedtime_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Off'));
+      await tester.pumpAndSettle();
+      expect(playback.hasSleepTimer, isFalse);
+      expect(playback.sleepAtParagraphEnd, isFalse);
+      expect(find.text('End'), findsNothing);
+      expect(find.textContaining(RegExp(r'^\d{2}:\d{2}$')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      controller.dispose();
+      playback.dispose();
+    });
+  });
+
+  group('Athena branding and Liquid Glass shell', () {
+    test('books default to the Athena source label', () {
+      final book = Book(id: 'b', title: 'T', source: BookSource.web, paragraphs: const ['x']);
+      expect(book.displayAuthor, 'Athena');
+      final imported = Book(id: 'c', title: 'T', source: BookSource.text, paragraphs: const ['x']);
+      expect(imported.displayAuthor, 'Imported text');
+      final novel = Book(id: 'd', title: 'T', source: BookSource.atsuNovel, paragraphs: const ['x']);
+      expect(novel.displayAuthor, 'Atsumaru light novel');
+    });
+
+    testWidgets('app is titled Athena and About shows version 1.6.0 (build 6)', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      final playback = PlaybackController(enableAudio: false);
+      await tester.pumpWidget(LumenApp(controller: controller, playback: playback));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Athena'), findsWidgets);
+      expect(find.text('Lumen Reader'), findsNothing);
+      expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).title, 'Athena');
+
+      // Glass surfaces are built from LiquidGlass.
+      expect(find.byType(LiquidGlass), findsWidgets);
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Version 1.6.0 (build 6)'),
+        300,
+        scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Athena'), findsWidgets);
+      expect(find.text('Version 1.6.0 (build 6)'), findsOneWidget);
+
+      // LumenApp owns and disposes the controller it was given.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      playback.dispose();
+    });
+
+    testWidgets('selector pill drags across tabs, switches live and snaps to the nearest tab', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      final playback = PlaybackController(enableAudio: false);
+      await tester.pumpWidget(LumenApp(controller: controller, playback: playback));
+      await tester.pumpAndSettle();
+
+      final handle = tester.ensureSemantics();
+      final pill = find.byKey(const ValueKey('tab-selector-pill'));
+      expect(pill, findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('Home tab')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('Library tab')), findsOneWidget);
+      expect(tester.widget<AnimatedPositioned>(pill).left, closeTo(5.0, 0.01));
+
+      // Start on the Home tab and drag right, enough to cross into Library.
+      final gesture = await tester.startGesture(tester.getCenter(find.text('Home')));
+      await gesture.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await gesture.moveBy(const Offset(100, 0));
+      await tester.pump();
+
+      // Held for a drag, the pill swells slightly above its resting size.
+      final scaleFinder = find.descendant(of: pill, matching: find.byType(AnimatedScale));
+      expect(tester.widget<AnimatedScale>(scaleFinder).scale, closeTo(1.12, 0.001));
+
+      // Live switch while the pill is still held: Library is showing, Home is offstage.
+      expect(find.text('Athena'), findsNothing);
+      expect(find.text('Library'), findsNWidgets(2));
+      final during = tester.widget<AnimatedPositioned>(pill);
+      expect(during.duration, Duration.zero);
+      expect(during.left, greaterThan(60.0));
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+      // Released, the pill settles back to its resting size.
+      expect(tester.widget<AnimatedScale>(scaleFinder).scale, closeTo(1.0, 0.001));
+      // Snapped to the Library slot: one cell + inset on an 800px test surface.
+      final settled = tester.widget<AnimatedPositioned>(pill);
+      expect(settled.duration, isNot(Duration.zero));
+      expect(settled.left, closeTo(154.0 + 5.0, 1.0));
+      expect(find.text('Athena'), findsNothing);
+      expect(find.text('Library'), findsNWidgets(2));
+      expect(find.bySemanticsLabel(RegExp('Library tab')), findsOneWidget);
+
+      // A short drag that does not cross the middle of the next tab snaps back.
+      final back = await tester.startGesture(tester.getCenter(find.text('Library').last));
+      await back.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await back.up();
+      await tester.pumpAndSettle();
+      expect(tester.widget<AnimatedPositioned>(pill).left, closeTo(154.0 + 5.0, 1.0));
+      expect(find.text('Athena'), findsNothing);
+
+      // Dragging left again crosses back to Home.
+      final left = await tester.startGesture(tester.getCenter(find.text('Library').last));
+      await left.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      await left.moveBy(const Offset(-80, 0));
+      await tester.pump();
+      expect(find.text('Athena'), findsWidgets);
+      await left.up();
+      await tester.pumpAndSettle();
+      expect(tester.widget<AnimatedPositioned>(pill).left, closeTo(5.0, 0.01));
+
+      // Tapping still selects a tab directly.
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('APPEARANCE'), findsOneWidget);
+
+      handle.dispose();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      playback.dispose();
+    });
+  });
+
+  group('Liquid Glass setting and prism glass', () {
+    test('Liquid Glass is on by default and the choice persists', () async {
+      final controller = AppController();
+      await controller.load();
+      expect(controller.liquidGlass, isTrue);
+      expect(buildLumenTheme(Brightness.dark, pureBlack: true).extension<LumenColors>()!.glassEnabled, isTrue);
+      expect(buildLumenTheme(Brightness.light, glass: false).extension<LumenColors>()!.glassEnabled, isFalse);
+
+      controller.setLiquidGlass(false);
+      expect(controller.liquidGlass, isFalse);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('lumen.v2.liquidGlass'), isFalse);
+
+      // A fresh controller reads the saved choice back.
+      final reloaded = AppController();
+      await reloaded.load();
+      expect(reloaded.liquidGlass, isFalse);
+      reloaded.setLiquidGlass(true);
+      expect(prefs.getBool('lumen.v2.liquidGlass'), isTrue);
+      controller.dispose();
+      reloaded.dispose();
+    });
+
+    test('glass surfaces pass their prism strength, saturation, turbulence and zoom to the shader', () {
+      // Every LiquidGlass defaults to a 20px frosted backdrop with 180%
+      // saturation, organic rim turbulence, a visible prismatic rim and no zoom.
+      const glass = LiquidGlass(child: SizedBox());
+      expect(glass.blur, closeTo(20, 0.001));
+      expect(glass.prism, closeTo(0.65, 0.001));
+      expect(glass.zoom, closeTo(1.0, 0.001));
+      expect(glass.saturate, closeTo(1.8, 0.001));
+      expect(glass.turbulence, greaterThan(0.0));
+
+      // Panels default to the same 20px frosted glass.
+      const panel = GlassPanel(child: SizedBox());
+      expect(panel.blur, closeTo(20, 0.001));
+    });
+
+    testWidgets('glass chips and panels dip on press and still fire their taps', (tester) async {
+      var taps = 0;
+      await tester.pumpWidget(MaterialApp(
+        theme: buildLumenTheme(Brightness.dark),
+        home: Scaffold(
+          body: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                GlassChip(
+                  selected: true,
+                  onTap: () => taps++,
+                  child: const Text('Chip'),
+                ),
+                const SizedBox(height: 12),
+                GlassPanel(
+                  onTap: () => taps++,
+                  child: const Padding(padding: EdgeInsets.all(12), child: Text('Card')),
+                ),
+                const SizedBox(height: 12),
+                const GlassPanel(child: Padding(padding: EdgeInsets.all(12), child: Text('Static'))),
+              ],
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+
+      AnimatedScale scaleIn(Finder scope) => tester.widget<AnimatedScale>(
+            find.descendant(of: scope, matching: find.byType(AnimatedScale)).first,
+          );
+
+      final chip = find.widgetWithText(GlassChip, 'Chip');
+      expect(scaleIn(chip).scale, closeTo(1.0, 0.001));
+      final gesture = await tester.startGesture(tester.getCenter(chip));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(scaleIn(chip).scale, closeTo(0.95, 0.001));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(taps, 1);
+      expect(scaleIn(chip).scale, closeTo(1.0, 0.001));
+
+      // A tappable card dips on press as well; a non-interactive card never moves.
+      final card = find.widgetWithText(GlassPanel, 'Card');
+      final staticCard = find.widgetWithText(GlassPanel, 'Static');
+      final cardGesture = await tester.startGesture(tester.getCenter(card));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(scaleIn(card).scale, closeTo(0.985, 0.001));
+      expect(scaleIn(staticCard).scale, closeTo(1.0, 0.001));
+      await cardGesture.up();
+      await tester.pumpAndSettle();
+      expect(taps, 2);
+    });
+
+    testWidgets('glass buttons are clear refracting lenses without painted shading', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: buildLumenTheme(Brightness.dark, pureBlack: true),
+        home: Scaffold(
+          body: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                GlassIconButton(icon: Icons.search, onPressed: () {}, tooltip: 'Search'),
+                const SizedBox(height: 12),
+                GlassChip(onTap: () {}, child: const Text('Lens chip')),
+                const SizedBox(height: 12),
+                SoftButton(label: 'Soft lens', onPressed: () {}),
+              ],
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+
+      // Every button is a clear (unfrosted), magnifying lens that refracts the
+      // backdrop, and none of them paints the old specular / sheen overlays.
+      final lenses = tester.widgetList<LiquidGlass>(find.byType(LiquidGlass)).toList();
+      expect(lenses, isNotEmpty);
+      for (final g in lenses) {
+        expect(g.blur, 0, reason: 'buttons must not be frosted');
+        expect(g.zoom, greaterThan(1.0), reason: 'buttons must magnify the backdrop');
+        expect(g.refract, greaterThan(0), reason: 'buttons must refract the backdrop');
+      }
+      final button = find.byType(GlassIconButton);
+      expect(tester.widget<LiquidGlass>(find.descendant(of: button, matching: find.byType(LiquidGlass))).zoom, closeTo(1.12, 0.001));
+      final chip = find.widgetWithText(GlassChip, 'Lens chip');
+      expect(tester.widget<LiquidGlass>(find.descendant(of: chip, matching: find.byType(LiquidGlass))).zoom, closeTo(1.08, 0.001));
+      final soft = find.widgetWithText(SoftButton, 'Soft lens');
+      expect(tester.widget<LiquidGlass>(find.descendant(of: soft, matching: find.byType(LiquidGlass))).blur, 0);
+    });
+
+    testWidgets('native glass tab bar keeps the Flutter bar outside iOS', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: buildLumenTheme(Brightness.dark),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: NativeGlassTabBar(
+              tabs: const ['home', 'library', 'settings'],
+              current: 'home',
+              onSelect: (_) {},
+              fallback: const SizedBox(key: ValueKey('shader-bar-fallback'), height: 62),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // Outside iOS the platform view is never created and the shader bar is
+      // shown untouched.
+      expect(find.byKey(const ValueKey('shader-bar-fallback')), findsOneWidget);
+      expect(find.byType(UiKitView), findsNothing);
+    });
+
+    testWidgets('Settings > Customisation turns Liquid Glass off and on', (tester) async {
+      final controller = AppController();
+      await controller.load();
+      final playback = PlaybackController(enableAudio: false);
+      await tester.pumpWidget(LumenApp(controller: controller, playback: playback));
+      await tester.pumpAndSettle();
+
+      // Glass on: surfaces are backed by backdrop filters.
+      expect(find.byType(LiquidGlass), findsWidgets);
+      expect(find.byType(BackdropFilter), findsWidgets);
+
+      // The tab bar itself is clear (no frost), magnifies what is behind it
+      // and refracts strongly along its rim.
+      final barGlass = tester.widget<LiquidGlass>(find.byKey(const ValueKey('liquid-tab-bar-glass')));
+      expect(barGlass.blur, 0);
+      expect(barGlass.zoom, closeTo(1.22, 0.001));
+      expect(barGlass.refract, greaterThanOrEqualTo(20));
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('APPEARANCE'), findsOneWidget);
+
+      final list = find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first;
+      final glassSwitch = find.byKey(const ValueKey('liquid-glass-switch'));
+      await tester.scrollUntilVisible(glassSwitch, 200, scrollable: list);
+      await tester.pumpAndSettle();
+      expect(find.text('CUSTOMISATION'), findsOneWidget);
+      expect(find.text('Liquid Glass'), findsOneWidget);
+      expect(tester.widget<Switch>(glassSwitch).value, isTrue);
+
+      // Off: every glass surface becomes a flat solid coloured box.
+      await tester.ensureVisible(glassSwitch);
+      await tester.pumpAndSettle();
+      await tester.tap(glassSwitch);
+      await tester.pumpAndSettle();
+      expect(controller.liquidGlass, isFalse);
+      expect(tester.widget<Switch>(glassSwitch).value, isFalse);
+      expect(find.byType(LiquidGlass), findsWidgets);
+      expect(find.byType(BackdropFilter), findsNothing);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('lumen.v2.liquidGlass'), isFalse);
+
+      // On again: the glass surfaces and their backdrop filters come back.
+      await tester.ensureVisible(glassSwitch);
+      await tester.pumpAndSettle();
+      await tester.tap(glassSwitch);
+      await tester.pumpAndSettle();
+      expect(controller.liquidGlass, isTrue);
+      expect(tester.widget<Switch>(glassSwitch).value, isTrue);
+      expect(find.byType(BackdropFilter), findsWidgets);
+      expect(prefs.getBool('lumen.v2.liquidGlass'), isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      playback.dispose();
+    });
+  });
+
+  group('Gapless paragraph prefetch', () {
+    test('startAt prepares the next paragraphs ahead and remembers them', () async {
+      final dir = Directory.systemTemp.createTempSync('lumen_prefetch_');
+      addTearDown(() {
+        try {
+          dir.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+      final controller = AppController();
+      await controller.load();
+      controller.setEngine('kitten');
+      final book = controller.addAndOpen(_book('pf1', paragraphs: [for (var i = 0; i < 12; i++) 'Paragraph number $i.']));
+      final calls = <String>[];
+      late Completer<void> reached;
+      late String reachedText;
+      final playback = PlaybackController(enableAudio: false)
+        ..debugCacheDir = dir.path
+        ..debugSynth = (app, text) async {
+          calls.add(text);
+          if (!reached.isCompleted && text == reachedText) reached.complete();
+          return Uint8List.fromList(List<int>.filled(600, 7));
+        };
+
+      // Starting paragraph 0 synthesises it and queues the 6 after it.
+      reachedText = 'Paragraph number 6.';
+      reached = Completer<void>();
+      await playback.startAt(controller, book, 0);
+      await reached.future.timeout(const Duration(seconds: 10), onTimeout: () => fail('window 0 never reached paragraph 6; calls=$calls'));
+      expect(calls.toSet(), {for (var i = 0; i <= 6; i++) 'Paragraph number $i.'});
+      expect(calls.length, 7);
+
+      // Nothing listed after the window is touched while paragraph 0 plays.
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(calls.length, 7);
+
+      // Moving to paragraph 1: the clip is already in memory, so playback
+      // never shows the loading state, and the window slides on by one.
+      reachedText = 'Paragraph number 7.';
+      reached = Completer<void>();
+      final loadingStates = <bool>[];
+      playback.addListener(() => loadingStates.add(playback.isLoading));
+      await playback.debugCompleteParagraph();
+      expect(playback.index, 1);
+      expect(loadingStates, isNotEmpty);
+      expect(loadingStates.contains(true), isFalse);
+      await reached.future.timeout(const Duration(seconds: 10), onTimeout: () => fail('window 1 never reached paragraph 7; calls=$calls states=$loadingStates'));
+
+      // Only paragraph 7 was new: 1-6 came from memory, so no duplicate calls.
+      expect(calls.length, 8);
+      expect(calls.toSet().length, 8);
+      expect(calls.toSet(), {for (var i = 0; i <= 7; i++) 'Paragraph number $i.'});
+
+      // Jumping ahead replaces the window instead of re-fetching paragraphs
+      // that are already prepared.
+      reachedText = 'Paragraph number 9.';
+      reached = Completer<void>();
+      await playback.startAt(controller, book, 3);
+      await reached.future.timeout(const Duration(seconds: 10), onTimeout: () => fail('window 2 never reached paragraph 9; calls=$calls'));
+      expect(calls.length, 10);
+      expect(calls.toSet().length, 10);
+      expect(calls.toSet(), {for (var i = 0; i <= 9; i++) 'Paragraph number $i.'});
+
+      await playback.stop();
+      playback.dispose();
+      controller.dispose();
+    });
+  });
+
+  group('Reader double-tap', () {
+    testWidgets('double-tap a word starts reading from that word, single tap does not', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      controller.setReaderTheme('pureDark');
+      controller.setEngine('device');
+      final playback = PlaybackController(enableAudio: false);
+      const para0 = 'Alpha beta gamma delta.';
+      const para1 = 'Second paragraph here.';
+      final book = controller.addAndOpen(_book('dt1', paragraphs: const [para0, para1]));
+
+      await tester.pumpWidget(AnimatedBuilder(
+        animation: Listenable.merge([controller, playback]),
+        builder: (_, _) => LumenScope(
+          app: controller,
+          playback: playback,
+          child: MaterialApp(theme: buildLumenTheme(Brightness.light), home: const ReaderScreen(bookId: 'dt1')),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // A single tap only records progress: it never starts speech.
+      await tester.tap(find.text(para1));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      expect(book.paragraphIndex, 1);
+      expect(playback.isActiveFor(book.id), isFalse);
+
+      // Double-tap on "gamma" in the first paragraph.
+      final pos = _charCenter(tester, para0, 11);
+      await tester.tapAt(pos);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAt(pos);
+      await tester.pumpAndSettle();
+      expect(playback.isActiveFor(book.id), isTrue);
+      expect(playback.index, 0);
+      // Speech starts at the tapped word; the skipped prefix stays unread.
+      expect(playback.spokenChars, 11);
+      // Starting speech records the tapped paragraph as the listening position,
+      // while the skipped prefix above stays unread.
+      expect(book.paragraphIndex, 0);
+
+      final dim = Colors.white.withValues(alpha: unreadTextOpacity(true));
+      expect(dim, isNot(Colors.white));
+      List<String> partsOf(String paragraph) {
+        final rich = tester.widget<RichText>(find.descendant(of: find.text(paragraph), matching: find.byType(RichText)));
+        final outer = (rich.text as TextSpan).children!.first as TextSpan;
+        return outer.children!.cast<TextSpan>().map((s) => s.text!).toList();
+      }
+
+      expect(partsOf(para0), ['Alpha beta ', 'gamma delta.']);
+      // A paragraph with no speech of its own keeps its normal unread ink.
+      expect(DefaultTextStyle.of(tester.element(find.text(para1))).style.color, dim);
+
+      // Progress reported by the voice is relative to the spoken suffix
+      // ("gamma delta.") and lands on the full paragraph.
+      playback.debugSetSpokenChars(5); // "gamma" cut
+      await tester.pump();
+      expect(playback.spokenChars, 16);
+      expect(partsOf(para0), ['Alpha beta gamma', ' delta.']);
+
+      playback.debugSetSpokenChars(7); // inside "delta.": snaps back to its start
+      await tester.pump();
+      expect(playback.spokenChars, 17);
+      expect(partsOf(para0), ['Alpha beta gamma ', 'delta.']);
+
+      playback.debugSetSpokenChars(12); // whole suffix spoken, full stop included
+      await tester.pump();
+      expect(playback.spokenChars, 23);
+      expect(partsOf(para0), ['Alpha beta gamma delta.']);
+      final rich = tester.widget<RichText>(find.descendant(of: find.text(para0), matching: find.byType(RichText)));
+      final outer = (rich.text as TextSpan).children!.first as TextSpan;
+      expect(outer.children!.cast<TextSpan>().single.style!.color, Colors.white);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      controller.dispose();
+      playback.dispose();
+    });
+  });
+}

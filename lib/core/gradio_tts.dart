@@ -1,0 +1,257 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+
+/// One audio clip returned by a Gradio speech Space.
+class GradioAudio {
+  final Uint8List bytes;
+  final String message;
+  const GradioAudio(this.bytes, {this.message = ''});
+}
+
+class GradioTtsException implements Exception {
+  final String message;
+  const GradioTtsException(this.message);
+  @override
+  String toString() => message;
+}
+
+/// Shared client for the public Hugging Face Gradio speech Spaces used by the
+/// free cloud engines. Gradio's call API is a POST that returns an event id
+/// followed by a Server-Sent Events stream that ends with the generated file.
+class GradioSpace {
+  static Future<GradioAudio> run({
+    required String baseUrl,
+    required String apiName,
+    required List<dynamic> data,
+    required String label,
+    bool freeGpu = false,
+    String? token,
+    Duration timeout = const Duration(seconds: 150),
+    Duration downloadTimeout = const Duration(seconds: 60),
+    http.Client? client,
+  }) async {
+    final c = client ?? http.Client();
+    final own = client == null;
+    final tok = (token != null && token.trim().isNotEmpty) ? token.trim() : null;
+    try {
+      final start = await c
+          .post(
+            Uri.parse('$baseUrl/gradio_api/call/$apiName'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              if (tok != null) 'Authorization': 'Bearer $tok',
+            },
+            body: jsonEncode({'data': data}),
+          )
+          .timeout(const Duration(seconds: 30));
+      if (start.statusCode != 200) {
+        throw GradioTtsException(_friendlyStatus(label, start.statusCode, hasToken: tok != null));
+      }
+      final startJson = jsonDecode(start.body);
+      final eventId = startJson is Map ? startJson['event_id']?.toString() : null;
+      if (eventId == null || eventId.isEmpty) {
+        throw GradioTtsException('$label did not accept the request. The free Space may be busy — try again shortly.');
+      }
+
+      final result = await c
+          .get(
+            Uri.parse('$baseUrl/gradio_api/call/$apiName/$eventId'),
+            headers: {
+              'Accept': 'text/event-stream',
+              if (tok != null) 'Authorization': 'Bearer $tok',
+            },
+          )
+          .timeout(timeout);
+      if (result.statusCode != 200) {
+        throw GradioTtsException(_friendlyStatus(label, result.statusCode, hasToken: tok != null));
+      }
+
+      String? event;
+      String? fileUrl;
+      String? errorMessage;
+      final messages = <String>[];
+      for (final line in const LineSplitter().convert(result.body)) {
+        if (line.startsWith('event:')) {
+          event = line.substring(6).trim();
+          continue;
+        }
+        if (!line.startsWith('data:')) continue;
+        final payload = line.substring(5).trim();
+        if (event == 'error') {
+          errorMessage = _errorText(payload);
+          break;
+        }
+        if (payload.isEmpty || payload == 'null') continue;
+        dynamic decoded;
+        try {
+          decoded = jsonDecode(payload);
+        } catch (_) {
+          continue;
+        }
+        if (decoded is Map && decoded['error'] != null) {
+          errorMessage = decoded['error'].toString();
+          break;
+        }
+        if (event == 'complete' && decoded is List) {
+          final url = _findFileUrl(decoded);
+          for (final item in decoded) {
+            if (item is String && item.trim().isNotEmpty) messages.add(item.trim());
+          }
+          if (url != null) {
+            fileUrl = url;
+            break;
+          }
+        }
+      }
+      if (fileUrl == null) {
+        if (errorMessage != null) {
+          throw GradioTtsException(_quotaOrError(label, errorMessage, freeGpu: freeGpu, hasToken: tok != null));
+        }
+        final tail = messages.isNotEmpty ? ' ${messages.last}' : '';
+        throw GradioTtsException('$label returned no audio.$tail The free Space may be busy — please try again.');
+      }
+
+      final uri = Uri.parse(fileUrl);
+      final baseHost = Uri.parse(baseUrl).host;
+      if (uri.scheme != 'https' || (uri.host != baseHost && !uri.host.endsWith('.hf.space') && !uri.host.endsWith('.huggingface.co'))) {
+        throw GradioTtsException('$label returned an unexpected audio address.');
+      }
+      final audio = await c.get(uri, headers: {if (tok != null) 'Authorization': 'Bearer $tok'}).timeout(downloadTimeout);
+      if (audio.statusCode != 200 || audio.bodyBytes.isEmpty) {
+        throw GradioTtsException('Could not download the $label audio.');
+      }
+      return GradioAudio(audio.bodyBytes, message: messages.join(' '));
+    } on GradioTtsException {
+      rethrow;
+    } on TimeoutException {
+      throw GradioTtsException('$label is taking too long. The free community server may be busy — try a shorter passage, another voice or Edge Neural.');
+    } on http.ClientException catch (e) {
+      throw GradioTtsException('Could not reach $label (${e.message}). Check your connection and try again.');
+    } catch (e) {
+      throw GradioTtsException('$label failed: $e');
+    } finally {
+      if (own) c.close();
+    }
+  }
+
+  static String _errorText(String payload) {
+    if (payload.isEmpty || payload == 'null') return '';
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is Map && decoded['error'] != null) return decoded['error'].toString();
+      if (decoded is String) return decoded;
+      if (decoded is Map) return decoded.toString();
+    } catch (_) {}
+    return payload;
+  }
+
+  static String _quotaOrError(String label, String msg, {required bool freeGpu, required bool hasToken}) {
+    final low = msg.toLowerCase();
+    final quota = msg.trim().isEmpty
+        ? freeGpu
+        : low.contains('quota') || low.contains('zerogpu') || low.contains('runs limit') || low.contains('authenticate with a hugging face token');
+    if (quota) {
+      if (freeGpu && !hasToken) {
+        return '$label is a free GPU voice, and this network has no anonymous GPU quota left right now. Add a free Hugging Face token in Settings › Speech to use your own quota, or choose Kitten TTS 2 / Supertonic 3, which run on CPU without a token.';
+      }
+      if (freeGpu) {
+        return '$label is out of GPU quota for now, even with your Hugging Face token. Try again later, or choose an on-device, Edge or CPU voice.';
+      }
+      return '$label is out of free server quota right now. Try again shortly or choose another voice.';
+    }
+    final short = msg.length > 220 ? '${msg.substring(0, 220)}…' : msg;
+    return '$label could not synthesize that passage: $short';
+  }
+
+  static String _friendlyStatus(String label, int code, {required bool hasToken}) {
+    if (code == 401 || code == 403) {
+      return hasToken
+          ? '$label rejected the Hugging Face token. Check it in Settings › Speech.'
+          : '$label refused the request (HTTP $code).';
+    }
+    if (code == 429) return 'The free $label Space is rate-limiting requests right now. Wait a moment and try again.';
+    if (code == 503) return 'The free $label Space is waking up or busy. Try again in a few seconds.';
+    return '$label is unavailable right now (HTTP $code). Try again shortly or switch to Edge Neural.';
+  }
+
+  static String? _findFileUrl(dynamic value) {
+    if (value is Map) {
+      final url = value['url'];
+      if (url is String && url.startsWith('http') && (value.containsKey('path') || value.containsKey('meta') || value['orig_name'] != null)) {
+        return url;
+      }
+      for (final v in value.values) {
+        final f = _findFileUrl(v);
+        if (f != null) return f;
+      }
+    } else if (value is List) {
+      for (final v in value) {
+        final f = _findFileUrl(v);
+        if (f != null) return f;
+      }
+    }
+    return null;
+  }
+}
+
+/// Splits [text] into pieces no longer than [maxChars], preferring sentence
+/// boundaries and never cutting inside a word. Used for the Spaces that cap
+/// how much text one request may carry.
+List<String> splitForTts(String text, int maxChars) {
+  final clean = text.trim();
+  if (clean.isEmpty) return const [];
+  final limit = maxChars < 20 ? 20 : maxChars;
+  if (clean.length <= limit) return [clean];
+  final sentences = clean.split(RegExp(r'(?<=[.!?…])\s+'));
+  final pieces = <String>[];
+  final buf = StringBuffer();
+  void flush() {
+    final s = buf.toString().trim();
+    if (s.isNotEmpty) pieces.add(s);
+    buf.clear();
+  }
+
+  void addWords(String sentence) {
+    for (final raw in sentence.split(RegExp(r'\s+'))) {
+      var w = raw;
+      while (w.length > limit) {
+        flush();
+        pieces.add(w.substring(0, limit));
+        w = w.substring(limit);
+      }
+      if (w.isEmpty) continue;
+      if (buf.isEmpty) {
+        buf.write(w);
+      } else if (buf.length + 1 + w.length <= limit) {
+        buf.write(' ');
+        buf.write(w);
+      } else {
+        flush();
+        buf.write(w);
+      }
+    }
+  }
+
+  for (final sentence in sentences) {
+    final s = sentence.trim();
+    if (s.isEmpty) continue;
+    if (s.length > limit) {
+      addWords(s);
+      flush();
+    } else if (buf.isEmpty) {
+      buf.write(s);
+    } else if (buf.length + 1 + s.length <= limit) {
+      buf.write(' ');
+      buf.write(s);
+    } else {
+      flush();
+      buf.write(s);
+    }
+  }
+  flush();
+  return pieces;
+}

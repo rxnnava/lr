@@ -30,6 +30,8 @@
 //   float 8    : u_zoom       magnification of the backdrop (>= 1; 1 = none)
 //   float 9    : u_saturate   backdrop colour saturation (1 = unchanged, 1.8 = +80%)
 //   float 10   : u_turbulence 0..1 organic wobble of the refracting rim
+//   float 11   : u_rainbow    0..1 spectral (rainbow) dispersion band around
+//                             the rim; used while the selector drop is moving
 //   sampler 0  : u_texture_input (set by the engine to the backdrop)
 uniform vec2 u_size;
 uniform float u_radius;
@@ -41,6 +43,7 @@ uniform float u_prism;
 uniform float u_zoom;
 uniform float u_saturate;
 uniform float u_turbulence;
+uniform float u_rainbow;
 
 uniform sampler2D u_texture_input;
 
@@ -48,6 +51,13 @@ out vec4 frag_color;
 
 // Direction the light comes from (top-left), in the same y-down space as p.
 const vec2 kLightDir = vec2(-0.55, -0.83);
+
+// A full spectral wheel: t in 0..1 maps to red, yellow, green, cyan, blue,
+// violet and back to red, like white light split through a drop of water.
+vec3 spectrum(float t) {
+  vec3 k = vec3(0.0, 2.0 / 3.0, 1.0 / 3.0);
+  return clamp(abs(fract(vec3(t) + k) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+}
 
 // Samples the backdrop at a position given in top-left pixel coordinates.
 vec4 samplePx(vec2 p) {
@@ -185,6 +195,21 @@ void main() {
   float glow = bend * bend * u_prism;
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
   col = mix(col + prismTint * glow * 0.92, col * (1.0 + prismTint * 2.2 * glow), clamp(lum * 1.6, 0.0, 1.0));
+
+  // Rainbow dispersion: a moving drop splits the light at its rim into a
+  // full spectral band, the hues rotating around the outline so every side
+  // shows a different colour. The band lives where the lens bends the
+  // backdrop hardest (just inside the outline) and fades out through the
+  // middle, so the centre of the drop stays completely clear.
+  float rainbowAmt = clamp(u_rainbow, 0.0, 1.0);
+  if (rainbowAmt > 0.001) {
+    float ang = atan(c.y, c.x) / 6.2831853 + 0.5;
+    float hue = fract(ang + 0.10 * sin(ang * 6.2831853 + 0.8));
+    vec3 spectrumTint = spectrum(hue);
+    float band = pow(bend, 1.7) * rainbowAmt;
+    col += spectrumTint * band * (0.34 + 0.38 * (1.0 - clamp(lum, 0.0, 1.0)));
+    col = mix(col, col * (0.70 + spectrumTint * 0.85), band * 0.42);
+  }
 
   // Fine white inner rim line, stronger on the lit side, and a soft darkening
   // on the opposite edge so the slab reads as a solid piece of glass.

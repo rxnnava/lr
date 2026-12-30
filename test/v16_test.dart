@@ -901,6 +901,33 @@ void main() {
       expect(find.bySemanticsLabel(RegExp('Library tab')), findsOneWidget);
       expect(tester.widget<AnimatedPositioned>(pill).left, closeTo(5.0, 0.01));
 
+      // Colours: the tab the pill is on is drawn in the accent colour, the
+      // others in plain text ink.
+      final accent = Theme.of(tester.element(find.byKey(const ValueKey('tab-icon-home'))))
+          .extension<LumenColors>()!
+          .accent;
+      Color iconColor(String id) =>
+          tester.widget<Icon>(find.byKey(ValueKey('tab-icon-$id'))).color!;
+      Color labelColor(String id) =>
+          tester.widget<Text>(find.byKey(ValueKey('tab-label-$id'))).style!.color!;
+      expect(iconColor('home'), accent);
+      expect(labelColor('home'), accent);
+      expect(iconColor('library'), isNot(accent));
+
+      // At rest the soft tinted pill is shown behind the icons, and the clear
+      // drop that lives on top of them is offstage (not painted at all).
+      final restFade = tester.widget<AnimatedOpacity>(
+        find.descendant(of: find.byKey(const ValueKey('tab-rest-pill')), matching: find.byType(AnimatedOpacity)),
+      );
+      expect(restFade.opacity, 1.0);
+      final restFill = tester.widget<DecoratedBox>(find.byKey(const ValueKey('tab-rest-pill-fill')));
+      final restColor = (restFill.decoration as BoxDecoration).color!;
+      expect(restColor.a, greaterThan(0.5), reason: 'the resting pill has a soft tinted fill');
+      final dropVisibility = tester.widget<Visibility>(
+        find.descendant(of: pill, matching: find.byType(Visibility)),
+      );
+      expect(dropVisibility.visible, isFalse);
+
       // Start on the Home tab and drag right, enough to cross into Library.
       final gesture = await tester.startGesture(tester.getCenter(find.text('Home')));
       await gesture.moveBy(const Offset(40, 0));
@@ -908,9 +935,28 @@ void main() {
       await gesture.moveBy(const Offset(100, 0));
       await tester.pump();
 
-      // Held for a drag, the pill swells slightly above its resting size.
-      final scaleFinder = find.descendant(of: pill, matching: find.byType(AnimatedScale));
-      expect(tester.widget<AnimatedScale>(scaleFinder).scale, closeTo(1.12, 0.001));
+      // Held for a drag, the pill swells above its resting size and the
+      // tinted capsule swaps for the completely clear liquid drop on top.
+      final scaleFinder = find.descendant(of: pill, matching: find.byType(AnimatedScale), skipOffstage: false);
+      expect(tester.widget<AnimatedScale>(scaleFinder).scale, closeTo(1.16, 0.001));
+      expect(
+        tester.widget<Visibility>(find.descendant(of: pill, matching: find.byType(Visibility))).visible,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.descendant(of: find.byKey(const ValueKey('tab-rest-pill')), matching: find.byType(AnimatedOpacity)),
+            )
+            .opacity,
+        0.0,
+      );
+      final dropLens = tester.widget<LiquidGlass>(find.byKey(const ValueKey('liquid-drop-lens')));
+      expect(dropLens.blur, 0, reason: 'the moving drop is completely clear, not frosted');
+      expect(dropLens.zoom, greaterThanOrEqualTo(1.3), reason: 'the drop magnifies the icons under it');
+      expect(dropLens.refract, greaterThanOrEqualTo(25), reason: 'the drop bends the icons under it');
+      expect(dropLens.dispersion, greaterThanOrEqualTo(0.5), reason: 'the rim splits into colour');
+      expect(dropLens.rainbow, greaterThanOrEqualTo(0.8), reason: 'the moving rim carries the rainbow band');
 
       // Live switch while the pill is still held: Library is showing, Home is offstage.
       expect(find.text('Athena'), findsNothing);
@@ -918,11 +964,31 @@ void main() {
       final during = tester.widget<AnimatedPositioned>(pill);
       expect(during.duration, Duration.zero);
       expect(during.left, greaterThan(60.0));
+      // The icon and label now under the drop are highlighted in the accent
+      // colour straight away, before the finger is lifted.
+      expect(iconColor('library'), accent);
+      expect(labelColor('library'), accent);
+      expect(iconColor('home'), isNot(accent));
 
       await gesture.up();
       await tester.pumpAndSettle();
-      // Released, the pill settles back to its resting size.
-      expect(tester.widget<AnimatedScale>(scaleFinder).scale, closeTo(1.0, 0.001));
+      // Released, the drop springs home and hands back to the tinted pill,
+      // with Library still highlighted.
+      expect(
+        tester.widget<Visibility>(find.descendant(of: pill, matching: find.byType(Visibility))).visible,
+        isFalse,
+      );
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.descendant(of: find.byKey(const ValueKey('tab-rest-pill')), matching: find.byType(AnimatedOpacity)),
+            )
+            .opacity,
+        1.0,
+      );
+      expect(iconColor('library'), accent);
+      expect(labelColor('library'), accent);
+      expect(iconColor('home'), isNot(accent));
       // Snapped to the Library slot: one cell + inset on an 800px test surface.
       final settled = tester.widget<AnimatedPositioned>(pill);
       expect(settled.duration, isNot(Duration.zero));
@@ -995,6 +1061,9 @@ void main() {
       expect(glass.zoom, closeTo(1.0, 0.001));
       expect(glass.saturate, closeTo(1.8, 0.001));
       expect(glass.turbulence, greaterThan(0.0));
+      // The rainbow dispersion band is opt-in: quiet glass keeps only the
+      // green / purple prism, while the moving tab drop raises it.
+      expect(glass.rainbow, 0);
 
       // Panels join the same Liquid Glass family, but clear: no frost by
       // default, so every card is a refracting lens rather than a frosted
@@ -1176,6 +1245,7 @@ void main() {
       expect(barGlass.blur, 0);
       expect(barGlass.zoom, closeTo(1.22, 0.001));
       expect(barGlass.refract, greaterThanOrEqualTo(20));
+      expect(barGlass.rainbow, 0);
 
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();

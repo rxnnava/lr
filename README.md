@@ -28,23 +28,26 @@ Liquid Glass lens: it magnifies and refracts the backdrop through
 top. Nothing paints a gloss, specular highlight, diagonal sheen or inner shade
 over the glass.
 
-- **The selector pill** is the clearest piece: almost no tint, its own
-  magnifying lens and rim, and liquid movement - it stretches along the bar and
-  thins slightly as a drag speeds up, then springs to the nearest slot on
-  release with a gentle overshoot that carries the flick's velocity.
-- **The bar itself** is a little dimmer than the pill but still clear: a faint
-  neutral shade sits under its lens, so the pill reads as the brighter drop of
-  glass resting on it.
-- **iOS 26 and newer, built with Xcode 26**: the bar is a real UIKit view using
-  Apple's `UIGlassEffect` - regular glass with a faint neutral shade for the
-  bar and clear glass for the pill, with SF Symbols and labels drawn on top.
-  The pill can be tapped or dragged across the tabs; tab colours cross-fade as
-  the selection changes.
-- **Everything else** (older iOS, other platforms, a build made with older
-  Xcode, or when Liquid Glass is switched off in Settings > Customisation): the
-  app uses its own Flutter shader bar, which behaves the same way. With Liquid
-  Glass off, every surface becomes a flat solid fill and no backdrop filter is
-  drawn.
+- **At rest**, the tab bar is a clear, slightly dimmed glass capsule over the
+  content. The selected tab sits on a soft pill tinted with the accent colour,
+  and its icon and label are drawn in the accent colour; the other tabs stay
+  white in dark mode (dark ink in light mode).
+- **While moving**, the pill becomes a completely clear drop of liquid glass:
+  no fill, no tint and no frost, just a hairline edge. It swells, stretches
+  along the bar and thins out as the drag speeds up. It sits on top of the
+  icons and labels, so its own lens magnifies and bends whatever passes under
+  it, with chromatic dispersion and a full rainbow band around the rim
+  (`rainbow` on `LiquidGlass`, zero on every other surface). The tab
+  under the drop is highlighted in the accent colour live as it crosses each
+  slot. On release the drop springs to the nearest slot with a gentle
+  overshoot and hands back to the resting tinted pill.
+- **The bar is drawn in Flutter on every platform**, so the moving drop can
+  really refract the tabs and split its rim into colour. The earlier UIKit
+  `UIGlassEffect` bar is still compiled into `ios/Runner/AppDelegate.swift` but is
+  no longer used for the tab bar, because Apple's material cannot bend the
+  icons underneath or produce the rainbow dispersion.
+- **Liquid Glass off** (Settings > Customisation): every surface becomes a
+  flat solid fill and no backdrop filter is drawn.
 
 ## Building
 

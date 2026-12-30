@@ -104,6 +104,12 @@ class LiquidGlass extends StatefulWidget {
   /// perfectly straight outline.
   final double turbulence;
 
+  /// 0..1 strength of the spectral (rainbow) dispersion band around the
+  /// refracting rim. Zero keeps only the quiet green / purple prism, which
+  /// is the right look for surfaces at rest; a moving selector drop raises
+  /// it so white light visibly splits around the drop's edge.
+  final double rainbow;
+
   const LiquidGlass({
     super.key,
     required this.child,
@@ -116,6 +122,7 @@ class LiquidGlass extends StatefulWidget {
     this.zoom = 1.0,
     this.saturate = 1.8,
     this.turbulence = 0.45,
+    this.rainbow = 0,
   });
 
   @override
@@ -185,7 +192,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
     final w = constraints.maxWidth;
     final h = constraints.maxHeight;
     if (!w.isFinite || !h.isFinite || w <= 0 || h <= 0) return null;
-    final key = '${w.toStringAsFixed(1)}|${h.toStringAsFixed(1)}|$dpr|${widget.radius}|${widget.blur}|${widget.refract}|${widget.dispersion}|${widget.rim}|${widget.prism}|${widget.zoom}|${widget.saturate}|${widget.turbulence}';
+    final key = '${w.toStringAsFixed(1)}|${h.toStringAsFixed(1)}|$dpr|${widget.radius}|${widget.blur}|${widget.refract}|${widget.dispersion}|${widget.rim}|${widget.prism}|${widget.zoom}|${widget.saturate}|${widget.turbulence}|${widget.rainbow}';
     if (key == _filterKey) return _filter;
     try {
       final shader = program.fragmentShader();
@@ -200,6 +207,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
       shader.setFloat(8, widget.zoom);
       shader.setFloat(9, widget.saturate);
       shader.setFloat(10, widget.turbulence);
+      shader.setFloat(11, widget.rainbow);
       _filter = ui.ImageFilter.shader(shader);
       _filterKey = key;
       return _filter;

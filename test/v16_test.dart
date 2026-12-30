@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/material.dart';
@@ -29,6 +30,7 @@ import 'package:lumen_reader/screens/reader_screen.dart';
 import 'package:lumen_reader/theme.dart';
 import 'package:lumen_reader/widgets/glass.dart';
 import 'package:lumen_reader/widgets/native_glass.dart';
+import 'package:lumen_reader/widgets/tab_glyph.dart';
 
 Book _book(String id, {List<String>? paragraphs}) => Book(
       id: id,
@@ -907,7 +909,7 @@ void main() {
           .extension<LumenColors>()!
           .accent;
       Color iconColor(String id) =>
-          tester.widget<Icon>(find.byKey(ValueKey('tab-icon-$id'))).color!;
+          tester.widget<TabGlyph>(find.byKey(ValueKey('tab-icon-$id'))).color;
       Color labelColor(String id) =>
           tester.widget<Text>(find.byKey(ValueKey('tab-label-$id'))).style!.color!;
       expect(iconColor('home'), accent);
@@ -1026,6 +1028,88 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 800));
       playback.dispose();
+    });
+
+    testWidgets('every section tab has its own filled glyph and hidden tabs leave the bar', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      final playback = PlaybackController(enableAudio: false);
+      await tester.pumpWidget(LumenApp(controller: controller, playback: playback));
+      await tester.pumpAndSettle();
+
+      // Athena's five sections keep their slots; each one is drawn with its
+      // own 24px filled glyph that sits above the label.
+      expect(kAllTabs, ['home', 'library', 'web', 'atsu', 'settings']);
+      expect(find.byType(TabGlyph), findsNWidgets(5));
+      for (final id in kAllTabs) {
+        final glyph = tester.widget<TabGlyph>(find.byKey(ValueKey('tab-icon-$id')));
+        expect(glyph.id, id, reason: 'the $id tab draws its own glyph');
+        expect(glyph.size, 24);
+        expect(find.byKey(ValueKey('tab-label-$id')), findsOneWidget);
+      }
+      expect(find.bySemanticsLabel(RegExp('Web tab')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('Atsu tab')), findsOneWidget);
+
+      // Turning a section off removes its slot and glyph from the bar, while
+      // the remaining sections keep theirs.
+      expect(controller.toggleTab('atsu', false), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.byType(TabGlyph), findsNWidgets(4));
+      expect(find.byKey(const ValueKey('tab-icon-atsu')), findsNothing);
+      expect(find.byKey(const ValueKey('tab-icon-settings')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      playback.dispose();
+    });
+
+    testWidgets('each tab glyph paints a distinct filled silhouette inside its 24px box', (tester) async {
+      Future<Uint8List> capture(String id) async {
+        final key = GlobalKey();
+        await tester.pumpWidget(Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: TabGlyph(id: id, color: const Color(0xFFFFFFFF), size: 24),
+            ),
+          ),
+        ));
+        final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+        final bytes = await tester.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: 3);
+          return image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        });
+        return bytes!.buffer.asUint8List();
+      }
+
+      // 24px at 3x: a 72px square of raw RGBA pixels.
+      const side = 72;
+      final silhouettes = <int>{};
+      for (final id in kAllTabs) {
+        final rgba = await capture(id);
+        expect(rgba.length, side * side * 4, reason: '$id renders a 24px glyph');
+        var filled = 0;
+        var onEdge = 0;
+        var hash = 17;
+        for (var y = 0; y < side; y++) {
+          for (var x = 0; x < side; x++) {
+            final alpha = rgba[(y * side + x) * 4 + 3];
+            if (alpha < 128) continue;
+            filled++;
+            hash = (hash * 31 + x * 131 + y) & 0x3fffffff;
+            if (x == 0 || y == 0 || x == side - 1 || y == side - 1) onEdge++;
+          }
+        }
+        // Solid enough to read at bar size (about a fifth of the box), yet
+        // with cut-out detail; clear of the edges so nothing is cut off.
+        expect(filled, greaterThan(side * side ~/ 5), reason: '$id is a solid filled glyph');
+        expect(filled, lessThan(side * side * 4 ~/ 5), reason: '$id keeps its cut-out detail');
+        expect(onEdge, 0, reason: '$id stays inside its 24px box');
+        expect(silhouettes.add(hash), isTrue, reason: '$id has a silhouette of its own');
+      }
+      expect(silhouettes.length, kAllTabs.length);
     });
   });
 
@@ -1349,6 +1433,257 @@ void main() {
       expect(calls.length, 10);
       expect(calls.toSet().length, 10);
       expect(calls.toSet(), {for (var i = 0; i <= 9; i++) 'Paragraph number $i.'});
+
+      await playback.stop();
+      playback.dispose();
+      controller.dispose();
+    });
+  });
+
+  group('Playlist paragraph hand-off', () {
+    late Directory dir;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('lumen_queue_');
+    });
+    tearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    Future<void> settleUntil(bool Function() done, String what) async {
+      final sw = Stopwatch()..start();
+      while (!done()) {
+        if (sw.elapsed > const Duration(seconds: 10)) fail('Timed out waiting for $what');
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    // A controller whose "audio player" only records transport operations, so
+    // the playlist hand-off can be followed without plugins or real decoding.
+    PlaybackController pretend(AppController controller, {void Function(String text)? onSynth}) {
+      return PlaybackController(enableAudio: false)
+        ..debugCacheDir = dir.path
+        ..debugPretendPlayer = true
+        ..debugSynth = (app, text) async {
+          onSynth?.call(text);
+          return Uint8List.fromList(List<int>.filled(600, 7));
+        };
+    }
+
+    test('paragraphs load as one playlist and the native hand-off between them never stops or reloads', () async {
+      final controller = AppController();
+      await controller.load();
+      controller.setEngine('kitten');
+      final paragraphs = [for (var i = 0; i < 8; i++) 'Paragraph number $i.'];
+      final book = controller.addAndOpen(_book('pl1', paragraphs: paragraphs));
+      final synthCalls = <String>[];
+      final playback = pretend(controller, onSynth: synthCalls.add);
+      final log = playback.debugTransportLog;
+
+      await playback.startAt(controller, book, 0);
+      // Lookahead clips are appended to the loaded playlist as they arrive.
+      await settleUntil(() => log.contains('append:6'), 'the lookahead run to be appended; log=$log');
+      expect(playback.index, 0);
+      expect(playback.isPlaying, isTrue);
+      expect(playback.isLoading, isFalse);
+      expect(playback.error, isNull);
+      expect(log.where((e) => e == 'stop').length, 1, reason: 'only the initial start halts audio: $log');
+      expect(log.where((e) => e.startsWith('load:')).length, 1, reason: 'one playlist load for the whole run: $log');
+      expect(log.where((e) => e == 'play').length, 1);
+      expect(log.where((e) => e.startsWith('seek:')), isEmpty);
+      expect(synthCalls.toSet(), paragraphs.take(7).toSet());
+      expect(synthCalls.length, 7, reason: 'each prepared paragraph is synthesized exactly once');
+
+      // Zero-length native hand-off: the player walks into the next item by
+      // itself and the paragraph being read follows, with no transport call.
+      final before = List.of(log);
+      playback.debugSlotAdvance(1);
+      expect(playback.index, 1);
+      expect(playback.isPlaying, isTrue);
+      expect(playback.isLoading, isFalse);
+      expect(playback.spokenChars, 0);
+      expect(controller.bookById('pl1')!.paragraphIndex, 1);
+      expect(controller.bookById('pl1')!.listenedIndex, 1);
+      expect(log, before, reason: 'the hand-off needs no stop, load, seek or play');
+
+      // The audio clock for the new paragraph drives its highlight from zero.
+      playback.debugSetSpokenChars(9);
+      expect(playback.spokenChars, greaterThan(0));
+      expect(playback.spokenChars, lessThanOrEqualTo(paragraphs[1].length));
+
+      // The prefetch window slid on by one, so the clip after the run is
+      // prepared and appended without any other transport call.
+      await settleUntil(() => log.contains('append:7'), 'the run to grow by the next prepared clip; log=$log');
+      expect(log.sublist(before.length), ['append:7']);
+
+      // Every further step of the run follows the same silent way.
+      final runLog = List.of(log);
+      for (var i = 2; i < paragraphs.length; i++) {
+        playback.debugSlotAdvance(i);
+        expect(playback.index, i);
+        expect(playback.spokenChars, 0);
+        expect(playback.isLoading, isFalse);
+        expect(playback.isPlaying, isTrue);
+        expect(controller.bookById('pl1')!.paragraphIndex, i);
+      }
+      expect(log, runLog, reason: 'no step through the run stops, reloads or seeks');
+      // A slot past the loaded run is not a paragraph step.
+      playback.debugSlotAdvance(paragraphs.length);
+      expect(playback.index, paragraphs.length - 1);
+
+      // Only when the run plays out does the player report completion.
+      await playback.debugCompleteParagraph();
+      expect(playback.isCompleted, isTrue);
+      expect(playback.isPlaying, isFalse);
+      expect(playback.spokenChars, paragraphs.last.length);
+      expect(log, runLog, reason: 'finishing the run does not reload anything either');
+
+      await playback.stop();
+      playback.dispose();
+      controller.dispose();
+    });
+
+    test('the skip button jumps inside the loaded playlist with a seek, never a reload', () async {
+      final controller = AppController();
+      await controller.load();
+      controller.setEngine('kitten');
+      final paragraphs = [for (var i = 0; i < 10; i++) 'Sentence number $i here.'];
+      final book = controller.addAndOpen(_book('pl2', paragraphs: paragraphs));
+      final playback = pretend(controller);
+      final log = playback.debugTransportLog;
+
+      await playback.startAt(controller, book, 0);
+      await settleUntil(() => log.contains('append:6'), 'the lookahead run to be appended; log=$log');
+      final loaded = log.length;
+
+      await playback.next(controller, book);
+      expect(playback.index, 1);
+      expect(playback.isPlaying, isTrue);
+      expect(playback.spokenChars, 0);
+      expect(log.sublist(loaded), ['seek:1', 'play']);
+      expect(controller.bookById('pl2')!.paragraphIndex, 1);
+
+      await playback.next(controller, book);
+      expect(playback.index, 2);
+      expect(log.sublist(loaded), ['seek:1', 'play', 'seek:2', 'play']);
+      expect(log.where((e) => e == 'stop').length, 1, reason: 'still only the first start halted audio: $log');
+      expect(log.where((e) => e.startsWith('load:')).length, 1, reason: 'still one playlist load: $log');
+
+      // Paused: skipping still moves on and stays paused; play resumes there.
+      await playback.pause();
+      expect(playback.isPlaying, isFalse);
+      final pausedAt = log.length;
+      await playback.next(controller, book);
+      expect(playback.index, 3);
+      expect(playback.isPlaying, isFalse, reason: 'skipping while paused does not start speaking');
+      expect(log.sublist(pausedAt), ['seek:3']);
+      await playback.togglePlay(controller, book, 3);
+      expect(playback.isPlaying, isTrue);
+      expect(log.sublist(pausedAt), ['seek:3', 'play']);
+
+      // Skipping back speaks a different clip from the current one, so that
+      // takes a fresh load of the run starting at the previous paragraph.
+      final beforePrevious = log.length;
+      await playback.previous(controller, book);
+      expect(playback.index, 2);
+      expect(playback.isPlaying, isTrue);
+      final prevLog = log.sublist(beforePrevious);
+      expect(prevLog[0], 'stop');
+      expect(prevLog[1], startsWith('load:'));
+      expect(prevLog, contains('play'));
+      expect(prevLog.where((e) => e.startsWith('seek:')), isEmpty);
+
+      await playback.stop();
+      playback.dispose();
+      controller.dispose();
+    });
+
+    test('end-of-paragraph sleep trims the playlist and parks on the next paragraph without reloading', () async {
+      final controller = AppController();
+      await controller.load();
+      controller.setEngine('kitten');
+      final paragraphs = [for (var i = 0; i < 6; i++) 'Bedtime line $i.'];
+      final book = controller.addAndOpen(_book('pl3', paragraphs: paragraphs));
+      final playback = pretend(controller);
+      final log = playback.debugTransportLog;
+
+      await playback.startAt(controller, book, 0);
+      await settleUntil(() => log.contains('append:5'), 'the whole run to be appended; log=$log');
+
+      // Arming the sleep cuts the loaded playlist back to the paragraph that is
+      // playing, so the player comes to rest at that paragraph's end.
+      playback.setSleepAtParagraphEnd(true);
+      await settleUntil(() => log.contains('trim:1'), 'the playlist to be trimmed to the current paragraph; log=$log');
+      expect(log.last, 'trim:1');
+      final trimmedAt = log.length;
+
+      // The clipped run playing out is what the player reports at the
+      // paragraph boundary: playback parks on the next paragraph, paused, and
+      // nothing has been loaded or restarted in the process.
+      await playback.debugCompleteParagraph();
+      expect(playback.index, 1);
+      expect(playback.isPlaying, isFalse);
+      expect(playback.isLoading, isFalse);
+      expect(playback.hasSleepTimer, isFalse, reason: 'the end-of-paragraph sleep has done its job');
+      expect(log, hasLength(trimmedAt), reason: 'parking at the boundary is not a reload: $log');
+      expect(controller.bookById('pl3')!.paragraphIndex, 1);
+      expect(controller.bookById('pl3')!.listenedIndex, 0, reason: 'the next paragraph is not marked as heard');
+
+      // Pressing play carries on from that paragraph: a fresh run is loaded
+      // starting there, with no loading state, and speaks it.
+      await playback.togglePlay(controller, book, 1);
+      expect(playback.isPlaying, isTrue);
+      expect(playback.index, 1);
+      expect(playback.isLoading, isFalse);
+      final resumed = log.sublist(trimmedAt);
+      expect(resumed.first, 'stop');
+      expect(resumed, contains('play'));
+      expect(resumed.where((e) => e.startsWith('load:')), hasLength(1));
+
+      await playback.stop();
+      playback.dispose();
+      controller.dispose();
+    });
+
+    test('a voice change mid-run stops the queue growing and the next skip loads the new voice', () async {
+      final controller = AppController();
+      await controller.load();
+      controller.setEngine('kitten');
+      final paragraphs = [for (var i = 0; i < 10; i++) 'Voice line $i.'];
+      final book = controller.addAndOpen(_book('pl4', paragraphs: paragraphs));
+      final synthCalls = <String>[];
+      final playback = pretend(controller, onSynth: synthCalls.add);
+      final log = playback.debugTransportLog;
+
+      await playback.startAt(controller, book, 0);
+      await settleUntil(() => log.contains('append:6'), 'the lookahead run to be appended; log=$log');
+
+      // The reader switches voice while paragraph 0 is still playing: the
+      // clips already queued are in the old voice, so nothing more is added.
+      controller.selectKittenVoice(const VoiceOption(id: 'other_en', name: 'Other'));
+      final callsBefore = synthCalls.length;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(log.contains('append:7'), isFalse, reason: 'a run in the old voice is not extended: $log');
+      expect(synthCalls.length, callsBefore);
+
+      // Skipping on does not play the stale old-voice clip: the paragraph is
+      // loaded afresh in the new voice as a new run.
+      final beforeSkip = log.length;
+      await playback.next(controller, book);
+      expect(playback.index, 1);
+      expect(playback.isPlaying, isTrue);
+      expect(playback.error, isNull);
+      final skipLog = log.sublist(beforeSkip);
+      expect(skipLog.first, 'stop');
+      expect(skipLog.where((e) => e.startsWith('seek:')), isEmpty, reason: 'the queued clip is in the old voice: $skipLog');
+      expect(skipLog.where((e) => e.startsWith('load:')), hasLength(1));
+      expect(skipLog, contains('play'));
+      expect(synthCalls, contains('Voice line 1.'));
+      expect(synthCalls.where((t) => t == 'Voice line 1.').length, greaterThan(1), reason: 'paragraph 1 is synthesized again in the new voice');
+
+      // The new run grows again as its own clips arrive.
+      await settleUntil(() => log.where((e) => e.startsWith('append:')).length >= 7, 'the new run to grow; log=$log');
 
       await playback.stop();
       playback.dispose();

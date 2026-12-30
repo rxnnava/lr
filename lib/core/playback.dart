@@ -23,7 +23,9 @@ import 'supertonic_tts.dart';
 import 'word_timing.dart';
 
 /// Paragraph-by-paragraph audiobook player. Cloud voices are synthesized to a
-/// cache file and played with just_audio; on-device voices use flutter_tts.
+/// cache file and played with just_audio as one growing playlist, so the player
+/// hands over from one paragraph's clip to the next by itself with no stop or
+/// reload in between; on-device voices use flutter_tts.
 class PlaybackController extends ChangeNotifier {
   final bool enableAudio;
 
@@ -69,6 +71,36 @@ class PlaybackController extends ChangeNotifier {
   final List<int> _prefetchQueue = [];
   int _prefetchWindow = 0;
   bool _prefetchBusy = false;
+
+  /// The run of prepared paragraphs currently loaded into the audio player as
+  /// one playlist, so it plays from one clip into the next without stopping to
+  /// reload. Playlist slot `s` is paragraph [_queueStart] + s; the run grows
+  /// as lookahead clips finish preparing and is dropped whenever audio is
+  /// halted or a fresh run is loaded.
+  int _queueStart = -1;
+  int _queueLength = 0;
+  bool _queueReady = false;
+  bool _queueBusy = false;
+  bool _queueDirty = false;
+
+  /// Voice settings the loaded run was built with. If the reader picks another
+  /// voice mid-run, the clips already queued (still in the old voice) play out,
+  /// but nothing more is appended and any jump re-loads in the new voice.
+  String _queueVoice = '';
+
+  /// True while [_timeline] was built from real word timings (Edge Neural);
+  /// an estimated timeline is rebuilt when the player reports a new duration.
+  bool _timelineMeasured = false;
+
+  /// Test hooks: stand in for the platform audio player so the playlist
+  /// transport can be exercised without audio plugins decoding anything.
+  @visibleForTesting
+  bool debugPretendPlayer = false;
+
+  /// Every load, append, trim, seek, play, pause and stop handed to the audio
+  /// player, in order (for example `load:1`, `append:1`, `seek:2`, `play`).
+  @visibleForTesting
+  final List<String> debugTransportLog = [];
 
   /// How many paragraphs after the one being spoken are prepared ahead of
   /// time. Every cloud engine returns one clip per paragraph, so this buffer
@@ -140,6 +172,9 @@ class PlaybackController extends ChangeNotifier {
     _sleepEndsAt = null;
     _sleepMinutes = null;
     _sleepAtParagraphEnd = enabled;
+    // Arming it cuts the loaded playlist back to the current paragraph so the
+    // player comes to rest at the paragraph's end; disarming lets it grow again.
+    if (_queueReady) _queueChanged();
     if (!_disposed) _notify();
   }
 
@@ -168,6 +203,17 @@ class PlaybackController extends ChangeNotifier {
       // the service's real word boundaries; the other cloud engines use a
       // word-length weighted estimate over the clip duration. Either way the
       // highlight only ever lands on whole words.
+      // A playlist moves into its next item on its own when a clip ends. The
+      // paragraph being read moves with it, so the highlight, saved progress
+      // and prefetch window follow the audio without touching the pipeline.
+      _player!.currentIndexStream.listen(_handleSlotChanged);
+      // An estimated timeline depends on the clip's duration, which for the
+      // next item of the playlist only arrives once it becomes current.
+      _player!.durationStream.listen((d) {
+        if (!_usingPlayer || _timelineMeasured || _currentLength <= 0) return;
+        final tl = WordTimeline.estimate(_speakText, d?.inMilliseconds ?? 0);
+        if (!tl.isEmpty) _timeline = tl;
+      });
       _player!.positionStream.listen((pos) {
         if (!_usingPlayer || !_playing || _currentLength <= 0) return;
         final tl = _timeline;
@@ -228,6 +274,12 @@ class PlaybackController extends ChangeNotifier {
   @visibleForTesting
   Future<void> debugCompleteParagraph() => _handleComplete();
 
+  /// Test hook: behaves as if the audio player walked into playlist [slot] by
+  /// itself, which is what the native player reports when a clip ends and the
+  /// next one in the playlist starts.
+  @visibleForTesting
+  void debugSlotAdvance(int slot) => _handleSlotChanged(slot);
+
   void clearError() {
     _error = null;
     _notify();
@@ -267,10 +319,10 @@ class PlaybackController extends ChangeNotifier {
   }
 
   /// Shared by [startAt] and the automatic move to the next paragraph. When
-  /// [gapless] is true and the paragraph's clip is already in memory, playback
-  /// stays in its playing state the whole way across, so the loading state
-  /// never flashes between paragraphs; otherwise the usual loading state is
-  /// shown while the voice is prepared.
+  /// [gapless] is true and the paragraph is already loaded in the player's
+  /// playlist (the normal case), playback jumps straight to that slot; when its
+  /// clip is only in memory, the loading state is skipped; otherwise the usual
+  /// loading state is shown while the voice is prepared.
   Future<void> _begin(
     AppController app,
     Book book,
@@ -282,19 +334,30 @@ class PlaybackController extends ChangeNotifier {
     if (book.paragraphs.isEmpty) return;
     final idx = paragraphIndex.clamp(0, book.paragraphs.length - 1);
     final paragraph = book.paragraphs[idx];
+    final base = wordStartAtChar(paragraph, startChar.clamp(0, paragraph.length));
+    // The paragraph is already sitting in the player's playlist: skip to its
+    // slot so playback crosses over with no stop, reload or gap. A mid-
+    // paragraph start speaks a different clip, so it takes the fresh path.
+    if (gapless && base == 0 && app.engine != 'device' && _bookId == book.id) {
+      final slot = _slotFor(app, idx);
+      if (slot != null) {
+        await _jumpToSlot(app, book, idx, slot, onBookEnd: onBookEnd);
+        return;
+      }
+    }
     final audioReady = gapless && app.engine != 'device' && _clips.containsKey(_cacheKey(app, paragraph));
     final gen = ++_generation;
     _haltAudio();
     _app = app;
     _bookId = book.id;
     _index = idx;
-    final base = wordStartAtChar(paragraph, startChar.clamp(0, paragraph.length));
     _currentLength = paragraph.length;
     _currentText = paragraph;
     _baseChar = base;
     _speakText = base > 0 ? paragraph.substring(base) : paragraph;
     _speakSpans = wordSpans(_speakText);
     _timeline = WordTimeline.empty;
+    _timelineMeasured = false;
     _spokenChars = base;
     _error = null;
     _loading = !audioReady;
@@ -313,6 +376,113 @@ class PlaybackController extends ChangeNotifier {
     await _ready;
     if (gen != _generation) return;
     await _playCurrent(app, book, idx, gen, base);
+  }
+
+  /// Playlist slot holding paragraph [idx], or null when that paragraph is not
+  /// part of the loaded run (no queue, out of range, or the run was built with
+  /// a different voice).
+  int? _slotFor(AppController app, int idx) {
+    if (!_queueReady || _queueStart < 0) return null;
+    final slot = idx - _queueStart;
+    if (slot < 0 || slot >= _queueLength) return null;
+    // Voice changed since the run was loaded: the queued clip is in the old
+    // voice, so the paragraph has to be loaded afresh.
+    if (_voiceKey(app) != _queueVoice) return null;
+    return slot;
+  }
+
+  /// Everything in the clip cache key except the text: the engine and voice
+  /// settings a clip is spoken with.
+  String _voiceKey(AppController app) => _cacheKey(app, '');
+
+  /// Records one audio-player operation for tests driving the pretend player.
+  void _transport(String op) {
+    if (debugPretendPlayer) debugTransportLog.add(op);
+  }
+
+  /// Drops the paragraph run loaded in the player (the native playlist itself
+  /// is replaced or torn down by whoever halted the audio).
+  void _resetQueue() {
+    _queueStart = -1;
+    _queueLength = 0;
+    _queueReady = false;
+    _queueDirty = false;
+  }
+
+  /// Moves playback to paragraph [idx], which is already loaded at playlist
+  /// slot [slot]. The player is only seeked (and resumed when it was playing);
+  /// the loaded run and its native clip-to-clip hand-off stay untouched, so
+  /// there is no stop, reload or gap. Used by the skip button and when a run
+  /// has to be jumped over.
+  Future<void> _jumpToSlot(
+    AppController app,
+    Book book,
+    int idx,
+    int slot, {
+    Future<void> Function()? onBookEnd,
+  }) async {
+    final paragraph = book.paragraphs[idx];
+    final wasPlaying = _playing;
+    final gen = ++_generation;
+    _app = app;
+    _index = idx;
+    _currentLength = paragraph.length;
+    _currentText = paragraph;
+    _baseChar = 0;
+    _speakText = paragraph;
+    _speakSpans = wordSpans(paragraph);
+    _timeline = WordTimeline.empty;
+    _timelineMeasured = false;
+    _spokenChars = 0;
+    _error = null;
+    _loading = false;
+    _playing = wasPlaying;
+    _hasPrepared = true;
+    _usingPlayer = false; // slot events are ours until the seek has landed
+    _deviceDone = false;
+    _completed = false;
+    _onBookEnd = onBookEnd ?? _onBookEnd;
+    _setWakelock(wasPlaying);
+    app.updateProgress(book.id, idx, fromSpeech: wasPlaying);
+    _schedulePrefetch(app, book, idx);
+    _notify();
+    final player = _player;
+    if (player == null) {
+      // Pretend player (tests): record the jump the real player would make.
+      _transport('seek:$slot');
+      if (wasPlaying) _transport('play');
+      _usingPlayer = wasPlaying;
+      _notify();
+      _queueChanged();
+      return;
+    }
+    try {
+      await player.seek(Duration.zero, index: slot);
+      if (gen != _generation) return;
+      final clip = _clips[_cacheKey(app, paragraph)];
+      final measured = (clip != null && clip.timings.isNotEmpty) ? WordTimeline.fromTimings(paragraph, clip.timings) : null;
+      _timelineMeasured = measured != null;
+      _timeline = measured ?? WordTimeline.estimate(paragraph, player.duration?.inMilliseconds ?? 0);
+      try {
+        await player.setSpeed(app.engineUsesNativeSpeed ? 1.0 : app.activeSpeed);
+      } catch (_) {}
+      if (gen != _generation) return;
+      _transport('seek:$slot');
+      _usingPlayer = wasPlaying;
+      if (wasPlaying) {
+        _notify();
+        _transport('play');
+        unawaited(player.play().catchError((Object e) {
+          if (gen == _generation) _fail(e);
+        }));
+      } else {
+        _notify();
+      }
+    } catch (e) {
+      if (gen == _generation) _fail(e);
+      return;
+    }
+    _queueChanged();
   }
 
   Future<void> _playCurrent(AppController app, Book book, int idx, int gen, int baseChar) async {
@@ -355,34 +525,71 @@ class PlaybackController extends ChangeNotifier {
       final clip = await _getClip(app, text, idx);
       if (gen != _generation || _pausedDuringSwap()) return;
       final player = _player;
-      if (player == null) throw StateError('Audio playback is not available.');
+      if (player == null && !debugPretendPlayer) throw StateError('Audio playback is not available.');
       _usingPlayer = false;
-      await player.setAudioSource(AudioSource.file(clip.file.path));
+      // Load this paragraph together with every following paragraph whose clip
+      // is already prepared, as one playlist. The player then hands over from
+      // one clip to the next by itself, so paragraphs follow each other with
+      // no stop, reload or gap; later clips are appended as they arrive.
+      final files = <_Clip>[clip, ..._preparedRun(app, book, idx)];
+      _resetQueue();
+      if (player != null) {
+        await player.setAudioSources(
+          [for (final c in files) AudioSource.file(c.file.path)],
+          initialIndex: 0,
+          initialPosition: Duration.zero,
+        );
+      }
       if (gen != _generation || _pausedDuringSwap()) return;
+      _queueStart = idx;
+      _queueLength = files.length;
+      _queueVoice = _voiceKey(app);
+      _queueReady = true;
+      _transport('load:${files.length}');
       // Engines without a native speed parameter synthesise at 1.0 and the
       // player scales the playback rate; positionStream stays in clip time,
       // so word timings and estimates keep matching the speech.
-      try {
-        await player.setSpeed(app.engineUsesNativeSpeed ? 1.0 : app.activeSpeed);
-      } catch (_) {}
-      if (gen != _generation || _pausedDuringSwap()) return;
+      if (player != null) {
+        try {
+          await player.setSpeed(app.engineUsesNativeSpeed ? 1.0 : app.activeSpeed);
+        } catch (_) {}
+        if (gen != _generation || _pausedDuringSwap()) return;
+      }
       WordTimeline? measured;
       if (clip.timings.isNotEmpty) {
         measured = WordTimeline.fromTimings(text, clip.timings);
       }
-      _timeline = measured ?? WordTimeline.estimate(text, player.duration?.inMilliseconds ?? 0);
+      _timelineMeasured = measured != null;
+      _timeline = measured ?? WordTimeline.estimate(text, player?.duration?.inMilliseconds ?? 0);
       _hasPrepared = true;
       _usingPlayer = true;
       _loading = false;
       _playing = true;
       _notify();
       _setWakelock(true);
-      unawaited(player.play().catchError((Object e) {
-        if (gen == _generation) _fail(e);
-      }));
+      _transport('play');
+      if (player != null) {
+        unawaited(player.play().catchError((Object e) {
+          if (gen == _generation) _fail(e);
+        }));
+      }
+      // Keep the run growing as the lookahead clips finish preparing.
+      _queueChanged();
     } catch (e) {
       if (gen == _generation) _fail(e);
     }
+  }
+
+  /// Prepared clips for the paragraphs right after [idx], in order, stopping
+  /// at the first one that still has to be synthesised.
+  List<_Clip> _preparedRun(AppController app, Book book, int idx) {
+    final out = <_Clip>[];
+    for (var i = idx + 1; i < book.paragraphs.length; i++) {
+      final clip = _clips[_cacheKey(app, book.paragraphs[i])];
+      if (clip == null) break;
+      out.add(clip);
+    }
+    return out;
   }
 
   /// True when the listener paused while a gapless swap was still loading the
@@ -443,12 +650,19 @@ class PlaybackController extends ChangeNotifier {
       return;
     }
     final player = _player;
-    if (player == null) return;
+    if (player == null && !debugPretendPlayer) return;
     _completed = false;
     _usingPlayer = true;
     _playing = true;
+    // A native clip hand-off that happened while the player was pausing may
+    // have been missed (slot events are ignored while not using the player),
+    // so make the paragraph match the slot playback is about to resume on.
+    if (_queueReady) _handleSlotChanged(player?.currentIndex);
+    if (!_playing) return;
     _notify();
     _setWakelock(true);
+    _transport('play');
+    if (player == null) return;
     final speed = app.engineUsesNativeSpeed ? 1.0 : app.activeSpeed;
     try {
       await player.setSpeed(speed);
@@ -460,6 +674,7 @@ class PlaybackController extends ChangeNotifier {
     _playing = false;
     _usingPlayer = false;
     _setWakelock(false);
+    _transport('pause');
     try {
       await _player?.pause();
     } catch (_) {}
@@ -492,6 +707,9 @@ class PlaybackController extends ChangeNotifier {
     final app = _app;
     final book = app?.bookById(_bookId ?? '');
     _usingPlayer = false;
+    // The run of loaded clips has played out (or finished on-device); moving
+    // on reloads from the paragraph's own clip.
+    _resetQueue();
     try {
       if (app == null || book == null) return;
       // "End of paragraph" sleep mode stops here instead of moving on.
@@ -541,6 +759,8 @@ class PlaybackController extends ChangeNotifier {
 
   void _haltAudio() {
     _usingPlayer = false;
+    _resetQueue();
+    _transport('stop');
     try {
       _player?.stop();
     } catch (_) {}
@@ -792,6 +1012,9 @@ class PlaybackController extends ChangeNotifier {
         if (i < 0 || i >= book.paragraphs.length || app.engine == 'device') continue;
         try {
           await _getClip(app, book.paragraphs[i], i);
+          // A freshly prepared clip may be the very next one the player needs,
+          // so let the loaded playlist grow straight away.
+          if (_queueReady) _queueChanged();
         } catch (_) {
           // Prefetch failures are reported only if the reader reaches that paragraph.
         }
@@ -804,6 +1027,147 @@ class PlaybackController extends ChangeNotifier {
         unawaited(_runPrefetch(app, book, _prefetchWindow));
       }
     }
+  }
+
+  // ------------------------------------------------------------ playlist queue
+  /// Asks for the loaded playlist to be brought in line with what has been
+  /// prepared: clips following the loaded run are appended to it. Calls made
+  /// while a pass is already running collapse into one more pass after it.
+  void _queueChanged() {
+    if (_queueBusy) {
+      _queueDirty = true;
+      return;
+    }
+    unawaited(_reconcileQueue());
+  }
+
+  Future<void> _reconcileQueue() async {
+    _queueBusy = true;
+    try {
+      do {
+        _queueDirty = false;
+        final app = _app;
+        final book = app?.bookById(_bookId ?? '');
+        if (app != null && book != null) await _reconcileQueueOnce(app, book);
+      } while (_queueDirty);
+    } finally {
+      _queueBusy = false;
+    }
+  }
+
+  Future<void> _reconcileQueueOnce(AppController app, Book book) async {
+    final player = _player;
+    if (!_queueReady || app.engine == 'device' || _queueStart < 0) return;
+    if (player == null && !debugPretendPlayer) return;
+    // A run loaded with an older voice is never extended.
+    if (_voiceKey(app) != _queueVoice) return;
+    final gen = _generation;
+    // "End of paragraph" sleep: the player must run out of clips at the end of
+    // the current paragraph so the ordinary completion path parks playback on
+    // the next one, paused, without the playlist rolling into it.
+    if (_sleepAtParagraphEnd) {
+      final keep = (_index - _queueStart + 1).clamp(0, _queueLength);
+      if (keep < _queueLength) {
+        var trimmed = true;
+        if (player != null) {
+          try {
+            await player.removeAudioSourceRange(keep, _queueLength);
+          } catch (_) {
+            // Leave the bookkeeping alone; the slot-change handler still
+            // pauses at the boundary if the player walks into the next item.
+            trimmed = false;
+          }
+        }
+        if (gen != _generation || !_queueReady) return;
+        if (trimmed) {
+          _queueLength = keep;
+          _transport('trim:$keep');
+        }
+      }
+      return;
+    }
+    while (gen == _generation && _queueReady && _queueStart >= 0 && !_sleepAtParagraphEnd) {
+      final next = _queueStart + _queueLength;
+      if (next >= book.paragraphs.length) break;
+      final clip = _clips[_cacheKey(app, book.paragraphs[next])];
+      if (clip == null) break;
+      if (player != null) {
+        try {
+          await player.addAudioSource(AudioSource.file(clip.file.path));
+        } catch (_) {
+          // The playlist could not be extended. Stop tracking it; once the
+          // loaded run plays out, the completion path loads afresh.
+          if (gen == _generation) _resetQueue();
+          return;
+        }
+      } else {
+        await Future<void>.delayed(Duration.zero);
+      }
+      if (gen != _generation || !_queueReady) return;
+      _queueLength++;
+      _transport('append:$next');
+    }
+  }
+
+  /// The player walked into the next item of its playlist by itself: this is
+  /// the native clip-to-clip hand-off. The paragraph being read follows the
+  /// slot the player landed on while the play state, the audio pipeline and
+  /// the loaded run stay exactly as they are, so nothing stops or reloads.
+  void _handleSlotChanged(int? slot) {
+    if (!_usingPlayer || _completing || !_queueReady || slot == null || _queueStart < 0) return;
+    final app = _app;
+    final book = app?.bookById(_bookId ?? '');
+    if (app == null || book == null) return;
+    final pi = _queueStart + slot;
+    // Only a step forward onto the next paragraph counts. A seek this
+    // controller started itself lands on the paragraph already recorded.
+    if (pi != _index + 1 || pi < 0 || pi >= book.paragraphs.length) return;
+    _enterQueuedParagraph(app, book, pi);
+  }
+
+  /// Records that the player is now playing paragraph [pi] from the loaded
+  /// playlist: fills in its text, timeline and saved progress without loading
+  /// anything, because the audio for it is already playing.
+  void _enterQueuedParagraph(AppController app, Book book, int pi) {
+    final paragraph = book.paragraphs[pi];
+    final sleeping = _sleepAtParagraphEnd;
+    _index = pi;
+    _currentLength = paragraph.length;
+    _currentText = paragraph;
+    _baseChar = 0;
+    _speakText = paragraph;
+    _speakSpans = wordSpans(paragraph);
+    _timeline = WordTimeline.empty;
+    _timelineMeasured = false;
+    final clip = _clips[_cacheKey(app, paragraph)];
+    final measured = (clip != null && clip.timings.isNotEmpty) ? WordTimeline.fromTimings(paragraph, clip.timings) : null;
+    _timelineMeasured = measured != null;
+    _timeline = measured ?? WordTimeline.estimate(paragraph, _player?.duration?.inMilliseconds ?? 0);
+    _spokenChars = 0;
+    _error = null;
+    _hasPrepared = true;
+    _completed = false;
+    app.updateProgress(book.id, pi, fromSpeech: !sleeping);
+    if (sleeping) {
+      // The playlist rolled into this paragraph before it could be trimmed
+      // (the native trim was refused or too slow). Park on it, paused, the
+      // same way the end-of-paragraph completion path does.
+      _sleepAtParagraphEnd = false;
+      _playing = false;
+      _loading = false;
+      _hasPrepared = false;
+      _usingPlayer = false;
+      _setWakelock(false);
+      _transport('pause');
+      try {
+        unawaited(_player?.pause());
+      } catch (_) {}
+      _notify();
+      return;
+    }
+    _schedulePrefetch(app, book, pi);
+    _notify();
+    _queueChanged();
   }
 
   // ------------------------------------------------------------ device voices

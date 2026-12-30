@@ -28,10 +28,15 @@ Liquid Glass lens: it magnifies and refracts the backdrop through
 top. Nothing paints a gloss, specular highlight, diagonal sheen or inner shade
 over the glass.
 
+- **The bottom bar** is a floating glass capsule with the sections Athena
+  already had (Home, Library, Web, Atsu, Settings; each one can be hidden or
+  reordered in Settings). Every section is drawn with its own solid 24px glyph
+  above its label: the glyphs are original filled shapes painted in Flutter
+  (`lib/widgets/tab_glyph.dart`), not copied artwork.
 - **At rest**, the tab bar is a clear, slightly dimmed glass capsule over the
   content. The selected tab sits on a soft pill tinted with the accent colour,
   and its icon and label are drawn in the accent colour; the other tabs stay
-  white in dark mode (dark ink in light mode).
+  dimmed white in dark mode (dimmed dark ink in light mode).
 - **While moving**, the pill becomes a completely clear drop of liquid glass:
   no fill, no tint and no frost, just a hairline edge. It swells, stretches
   along the bar and thins out as the drag speeds up. It sits on top of the
@@ -48,6 +53,24 @@ over the glass.
   icons underneath or produce the rainbow dispersion.
 - **Liquid Glass off** (Settings > Customisation): every surface becomes a
   flat solid fill and no backdrop filter is drawn.
+
+## Playback
+
+- Read-aloud with the cloud voices loads the paragraphs as **one audio
+  playlist** instead of one clip at a time: the current paragraph and the
+  prepared lookahead (up to six more) go into the player together, and each
+  later clip is appended as soon as it has been synthesized. The player walks
+  from one paragraph to the next by itself, so paragraphs run into each other
+  without the pause and restart between them; Athena only follows the player's
+  paragraph index to move the highlight and the page.
+- Skipping forward or back inside the loaded run seeks within the playlist
+  rather than reloading it. Choosing another voice stops the playlist from
+  growing, and the next paragraph or skip is loaded afresh in the new voice.
+- Sleep at end of paragraph trims the playlist back to the paragraph that is
+  playing, so the player comes to rest at that paragraph's end; pressing play
+  again starts a fresh run from the next paragraph.
+- On-device (system) voices use the platform speech engine through
+  `flutter_tts` and are not part of the clip playlist.
 
 ## Building
 

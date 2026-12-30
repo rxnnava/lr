@@ -4,6 +4,7 @@ import '../core/app_controller.dart';
 import '../core/scope.dart';
 import '../theme.dart';
 import '../widgets/glass.dart';
+import '../widgets/tab_glyph.dart';
 import 'atsu_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
@@ -483,11 +484,11 @@ class _NavItem extends StatelessWidget {
     final c = context.lc;
     final dark = c.isDark;
     // The tab the pill is on (at rest or under the moving drop) is drawn in
-    // the accent colour; the others stay crisp white on dark, dark ink on
-    // light.
+    // the accent colour; the others step back in a quieter ink so the active
+    // section reads first at a glance.
     final fg = selected
         ? c.accent
-        : (dark ? c.text.withValues(alpha: 0.92) : c.text.withValues(alpha: 0.72));
+        : (dark ? c.text.withValues(alpha: 0.74) : c.text.withValues(alpha: 0.62));
     return Semantics(
       button: true,
       selected: selected,
@@ -498,14 +499,20 @@ class _NavItem extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(tabIcon(id, selected: selected), key: ValueKey('tab-icon-$id'), size: 22, color: fg),
-            const SizedBox(height: 2),
+            TabGlyph(id: id, key: ValueKey('tab-icon-$id'), size: 24, color: fg),
+            const SizedBox(height: 1),
             Text(
               tabLabel(id),
               key: ValueKey('tab-label-$id'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 10.5, fontWeight: selected ? FontWeight.w700 : FontWeight.w500, color: fg),
+              style: TextStyle(
+                fontSize: 10.5,
+                height: 1.15,
+                letterSpacing: 0.1,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: fg,
+              ),
             ),
           ],
         ),

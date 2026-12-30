@@ -29,6 +29,10 @@ class GradioSpace {
     required String label,
     bool freeGpu = false,
     String? token,
+    /// Optional hook for streamed events (NeuTTS sends a growing feed while it
+    /// speaks). Exceptions from it are ignored so a listener can never break a
+    /// synthesis request.
+    void Function(String event, dynamic decoded)? onEvent,
     Duration timeout = const Duration(seconds: 150),
     Duration downloadTimeout = const Duration(seconds: 60),
     http.Client? client,
@@ -95,6 +99,11 @@ class GradioSpace {
         if (decoded is Map && decoded['error'] != null) {
           errorMessage = decoded['error'].toString();
           break;
+        }
+        if (onEvent != null) {
+          try {
+            onEvent(event ?? '', decoded);
+          } catch (_) {}
         }
         if (event == 'complete' && decoded is List) {
           final url = _findFileUrl(decoded);

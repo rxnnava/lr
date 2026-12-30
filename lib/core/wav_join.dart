@@ -35,6 +35,24 @@ Uint8List? joinWav(List<Uint8List> clips) {
   return out.takeBytes();
 }
 
+/// Duration of a PCM WAV clip in milliseconds, or 0 when [bytes] is not a
+/// readable RIFF/WAVE file. Used by the player to anchor estimated word
+/// timings and to seek inside a loaded paragraph without waiting for the audio
+/// player to report a duration. MP3 clips and test stubs simply return 0.
+int wavDurationMs(Uint8List? bytes) {
+  final parsed = bytes == null ? null : _parseWav(bytes);
+  if (parsed == null || parsed.fmt.length < 16) return 0;
+  int u16(int o) => parsed.fmt[o] | (parsed.fmt[o + 1] << 8);
+  int u32(int o) => parsed.fmt[o] | (parsed.fmt[o + 1] << 8) | (parsed.fmt[o + 2] << 16) | (parsed.fmt[o + 3] << 24);
+  final channels = u16(2);
+  final sampleRate = u32(4);
+  final bits = u16(14);
+  var byteRate = u32(8);
+  if (byteRate <= 0) byteRate = sampleRate * (channels <= 0 ? 1 : channels) * (bits <= 0 ? 16 : bits) ~/ 8;
+  if (byteRate <= 0) return 0;
+  return (parsed.data.length * 1000 / byteRate).round();
+}
+
 class _WavParts {
   final List<int> fmt;
   final List<int> data;

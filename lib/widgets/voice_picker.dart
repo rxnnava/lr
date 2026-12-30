@@ -7,6 +7,7 @@ import '../core/edge_tts.dart';
 import '../core/elevenlabs_api.dart';
 import '../core/kitten_tts.dart';
 import '../core/kokoro_tts.dart';
+import '../core/neutts_tts.dart';
 import '../core/playback.dart';
 import '../core/supertonic_tts.dart';
 import '../models.dart';
@@ -116,6 +117,8 @@ class _VoiceSheetState extends State<_VoiceSheet> {
         return const ['All'];
       case 'supertonic':
         return const ['All', 'Male', 'Female'];
+      case 'neutts':
+        return const ['All', 'English', 'German', 'Spanish', 'French', 'Italian', 'Japanese', 'Korean', 'Portuguese', 'Chinese'];
       case 'device':
         return const ['All', 'English', 'Male', 'Female'];
       default:
@@ -135,6 +138,8 @@ class _VoiceSheetState extends State<_VoiceSheet> {
         return KittenTts.voices;
       case 'supertonic':
         return SupertonicTts.voices;
+      case 'neutts':
+        return NeuttsTts.voices;
       case 'chatterbox':
         return ChatterboxTts.voices;
       case 'device':
@@ -187,6 +192,8 @@ class _VoiceSheetState extends State<_VoiceSheet> {
         return app.kittenVoice == v.id;
       case 'supertonic':
         return app.supertonicVoice == v.id;
+      case 'neutts':
+        return app.neuttsVoice == v.id;
       case 'chatterbox':
         return app.chatterboxVoice == v.id;
       case 'device':
@@ -212,6 +219,9 @@ class _VoiceSheetState extends State<_VoiceSheet> {
         break;
       case 'supertonic':
         app.selectSupertonicVoice(v);
+        break;
+      case 'neutts':
+        app.selectNeuttsVoice(v);
         break;
       case 'chatterbox':
         app.selectChatterboxVoice(v);
@@ -272,6 +282,7 @@ class _VoiceSheetState extends State<_VoiceSheet> {
                         _engineChip('kokoro', 'Kokoro', Icons.spa_rounded, 'Free · CPU'),
                         _engineChip('kitten', 'Kitten TTS 2', Icons.pets_rounded, 'Free · CPU'),
                         _engineChip('supertonic', 'Supertonic 3', Icons.bolt_rounded, 'Free · CPU'),
+                        _engineChip('neutts', 'NeuTTS Mini 1', Icons.waves_rounded, 'Free · CPU'),
                         _engineChip('chatterbox', 'Chatterbox Turbo', Icons.record_voice_over_rounded, 'Free · GPU'),
                         _engineChip('device', 'On-device', Icons.phone_iphone_rounded, 'Offline'),
                         _engineChip('eleven', 'ElevenLabs', Icons.vpn_key_rounded, 'Your key'),
@@ -291,6 +302,22 @@ class _VoiceSheetState extends State<_VoiceSheet> {
                       ),
                       child: Text(
                         'The closest free match to ElevenReader’s Callum: Edge Neural’s warm British narrator, tuned lower and slower. Callum itself is a proprietary voice and is not included.',
+                        style: TextStyle(fontSize: 12.2, height: 1.4, color: c.subtext),
+                      ),
+                    ),
+                  ),
+                if (engine == 'neutts')
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+                      decoration: BoxDecoration(
+                        color: c.accent.withValues(alpha: c.isDark ? 0.16 : 0.08),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: c.accent.withValues(alpha: 0.35)),
+                      ),
+                      child: Text(
+                        'NeuTTS Mini 1 is an open model on a free Hugging Face CPU Space, with all 20 built-in voices listed below by language. No key or token is needed. Each voice speaks its own language, so pick one that matches the book.',
                         style: TextStyle(fontSize: 12.2, height: 1.4, color: c.subtext),
                       ),
                     ),

@@ -54,8 +54,39 @@ over the glass.
 - **Liquid Glass off** (Settings > Customisation): every surface becomes a
   flat solid fill and no backdrop filter is drawn.
 
+## Voices
+
+- **NeuTTS Mini 1** is built in as a free cloud engine with all 20 of the
+  model's built-in voices, grouped by language: Arthur and Nora (English),
+  Jonas and Lena (German), Javier and Valeria (Spanish), Camille, Louis and
+  Elise (French), Giulia and Luca (Italian), Haruka and Ren (Japanese), Minji
+  and Junho (Korean), Rafael and Sofia (Portuguese), and Wei, Lin and Jun
+  (Chinese). It runs on a public Hugging Face CPU Space and needs no key.
+- The other engines stay available: Edge (free), Kokoro, Kitten TTS 2,
+  Supertonic 3, your own ElevenLabs voices (with your own key) and on-device
+  system voices.
+- ElevenLabs speech requests character timestamps with the audio, so the
+  reader can follow that voice word by word in real time.
+
 ## Playback
 
+- **Word highlighting stays in sync**: Edge, NeuTTS Mini 1 and ElevenLabs
+  return real word timings, and the highlight follows those times instead of
+  an estimate; the player position is also read more often, so the highlight
+  no longer drifts behind or runs ahead of the voice. The CPU engines keep
+  their weighted estimate, anchored to the audio clock. When a pronunciation
+  changes a word, its timings are matched against the respelled word and the
+  highlight still lands on the written word.
+- **Jump to any word**: double-tap (double-click) a word in the reader to
+  start playback at that word. When the paragraph is already loaded in the
+  current playlist the player seeks straight to that word's time; otherwise
+  the run is reloaded from that word.
+- **Pronunciation guide**: the spellcheck button in the reader toolbar opens
+  a sheet where any word can be given a respelling (for example read -> red,
+  either -> EYE-ther, GIF -> jif). Entries are stored on the device and sent
+  to the chosen voice in place of the written word; the page, highlight and
+  progress always stay on the original text. Changing the guide starts fresh
+  audio for the affected paragraphs.
 - Read-aloud with the cloud voices loads the paragraphs as **one audio
   playlist** instead of one clip at a time: the current paragraph and the
   prepared lookahead (up to six more) go into the player together, and each

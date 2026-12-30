@@ -19,7 +19,10 @@ import 'edge_tts.dart';
 import 'elevenlabs_api.dart';
 import 'kitten_tts.dart';
 import 'kokoro_tts.dart';
+import 'neutts_tts.dart';
+import 'pronunciation.dart';
 import 'supertonic_tts.dart';
+import 'wav_join.dart';
 import 'word_timing.dart';
 
 /// Paragraph-by-paragraph audiobook player. Cloud voices are synthesized to a
@@ -42,8 +45,9 @@ class PlaybackController extends ChangeNotifier {
   int _currentLength = 0; // length of the full paragraph text
   int _baseChar = 0; // word offset in the paragraph where the current clip starts
   String _currentText = ''; // full paragraph text
-  String _speakText = ''; // text sent to the voice: the paragraph from _baseChar
+  String _speakText = ''; // written text for the clip: the paragraph from _baseChar
   List<WordSpan> _speakSpans = const []; // words of _speakText
+  SpokenText _spoken = SpokenText.empty; // _speakText with pronunciations applied
   WordTimeline _timeline = WordTimeline.empty;
   bool _loading = false;
   bool _playing = false;
@@ -82,6 +86,10 @@ class PlaybackController extends ChangeNotifier {
   bool _queueReady = false;
   bool _queueBusy = false;
   bool _queueDirty = false;
+  final List<_Clip> _queueClips = [];
+  // Pronunciation snapshot the loaded run was built with, so editing the
+  // dictionary mid-run cannot misalign the timeline of the clips still queued.
+  Map<String, String> _runPronunciations = const {};
 
   /// Voice settings the loaded run was built with. If the reader picks another
   /// voice mid-run, the clips already queued (still in the old voice) play out,
@@ -211,10 +219,16 @@ class PlaybackController extends ChangeNotifier {
       // next item of the playlist only arrives once it becomes current.
       _player!.durationStream.listen((d) {
         if (!_usingPlayer || _timelineMeasured || _currentLength <= 0) return;
-        final tl = WordTimeline.estimate(_speakText, d?.inMilliseconds ?? 0);
+        final tl = WordTimeline.estimate(_speakText, d?.inMilliseconds ?? 0, pronunciations: _runPronunciations);
         if (!tl.isEmpty) _timeline = tl;
       });
-      _player!.positionStream.listen((pos) {
+      // Poll faster than the default 200 ms position stream so the highlight
+      // lands on the word being spoken instead of trailing a beat behind.
+      _player!.createPositionStream(
+        steps: 2000,
+        minPeriod: const Duration(milliseconds: 50),
+        maxPeriod: const Duration(milliseconds: 80),
+      ).listen((pos) {
         if (!_usingPlayer || !_playing || _currentLength <= 0) return;
         final tl = _timeline;
         if (tl.isEmpty) return;
@@ -228,9 +242,11 @@ class PlaybackController extends ChangeNotifier {
       // On-device speech reports exact word ranges. The platform reports the
       // end of the word itself, so map it onto the cut that carries the word's
       // trailing punctuation.
+      // The platform reports offsets in the respelled text actually spoken,
+      // so map them back to whole-word cuts in the written paragraph.
       _tts!.setProgressHandler((text, start, end, word) {
         if (_usingPlayer || _app?.engine != 'device' || !_playing) return;
-        _setSpokenChars(wordCutAtEnd(_speakText, end, spans: _speakSpans));
+        _setSpokenChars(_spoken.displayCutForSpokenEnd(end));
       });
       _tts!.setCompletionHandler(() {
         if (_usingPlayer || _deviceDone || _app?.engine != 'device') return;
@@ -263,6 +279,31 @@ class PlaybackController extends ChangeNotifier {
     if (v == _spokenChars) return;
     _spokenChars = v;
     _notify();
+  }
+
+  /// Sets the written clip text and derives its spoken (respellings applied)
+  /// form and display word spans.
+  void _setSpeakText(String written, Map<String, String> pronunciations) {
+    _speakText = written;
+    _speakSpans = wordSpans(written);
+    _spoken = SpokenText.from(written, pronunciations);
+  }
+
+  /// Measured timeline from [clip]'s word timings, falling back to the weighted
+  /// estimate. [fallbackDurationMs] is used when the clip does not carry its
+  /// own PCM duration (MP3 or a test stub).
+  WordTimeline _timelineForText(
+    String text,
+    _Clip? clip,
+    Map<String, String> pronunciations, {
+    int fallbackDurationMs = 0,
+  }) {
+    if (clip != null && clip.timings.isNotEmpty) {
+      final measured = WordTimeline.fromTimings(text, clip.timings, pronunciations: pronunciations);
+      if (measured != null) return measured;
+    }
+    final duration = (clip != null && clip.durationMs > 0) ? clip.durationMs : fallbackDurationMs;
+    return WordTimeline.estimate(text, duration, pronunciations: pronunciations);
   }
 
   /// Test hook: pretend speech of the active clip reached [chars], counted from
@@ -318,6 +359,101 @@ class PlaybackController extends ChangeNotifier {
     return _begin(app, book, paragraphIndex, onBookEnd: onBookEnd, startChar: startChar);
   }
 
+  /// Skips to the word containing [startChar] in paragraph [paragraphIndex]
+  /// without reloading when that paragraph is already loaded in the player's
+  /// playlist with the same voice and pronunciation dictionary: the player is
+  /// seeked straight to the paragraph's slot and the tapped word's start time,
+  /// and starts playing. Returns false when the shortcut is not available
+  /// (on-device voice, another book, a paragraph outside the loaded run, or
+  /// the player refused the seek) so the caller can fall back to [startAt].
+  Future<bool> seekToChar(
+    AppController app,
+    Book book,
+    int paragraphIndex, {
+    int startChar = 0,
+    Future<void> Function()? onBookEnd,
+  }) async {
+    if (book.paragraphs.isEmpty) return false;
+    if (app.engine == 'device' || _bookId != book.id) return false;
+    final idx = paragraphIndex.clamp(0, book.paragraphs.length - 1);
+    final slot = _slotFor(app, idx);
+    if (slot == null) return false;
+    final player = _player;
+    if (player == null && !debugPretendPlayer) return false;
+    final paragraph = book.paragraphs[idx];
+    final base = wordStartAtChar(paragraph, startChar.clamp(0, paragraph.length));
+    final clip = slot >= 0 && slot < _queueClips.length ? _queueClips[slot] : null;
+    final timeline = _timelineForText(paragraph, clip, _runPronunciations, fallbackDurationMs: player?.duration?.inMilliseconds ?? 0);
+    // Start of the tapped word inside the clip: the time its highlight begins.
+    var ms = 0;
+    if (base > 0) {
+      var found = false;
+      for (var i = 0; i < timeline.wordCount; i++) {
+        if (timeline.cutChars[i] > base) {
+          ms = timeline.startMs[i];
+          found = true;
+          break;
+        }
+      }
+      // Without a timeline (no timings and no clip duration yet) the word's
+      // time is unknown, so a reload is safer than seeking to the wrong line.
+      if (!found) return false;
+    }
+    final gen = ++_generation;
+    _app = app;
+    _index = idx;
+    _currentLength = paragraph.length;
+    _currentText = paragraph;
+    _baseChar = 0;
+    _setSpeakText(paragraph, _runPronunciations);
+    _timeline = timeline;
+    _timelineMeasured = timeline.measured;
+    _spokenChars = base;
+    _error = null;
+    _loading = false;
+    _playing = true;
+    _hasPrepared = true;
+    _completed = false;
+    _deviceDone = false;
+    _usingPlayer = false; // slot events are ours until the seek has landed
+    _onBookEnd = onBookEnd ?? _onBookEnd;
+    _setWakelock(true);
+    app.updateProgress(book.id, idx, fromSpeech: true);
+    _schedulePrefetch(app, book, idx);
+    _notify();
+    if (player == null) {
+      // Pretend player (tests): record the seek and play the real player makes.
+      _transport('seek:$slot');
+      if (ms > 0) _transport('seekAt:$slot:$ms');
+      _usingPlayer = true;
+      _transport('play');
+      _notify();
+      _queueChanged();
+      return true;
+    }
+    try {
+      await player.seek(Duration(milliseconds: ms < 0 ? 0 : ms), index: slot);
+      if (gen != _generation) return false;
+      try {
+        await player.setSpeed(app.engineUsesNativeSpeed ? 1.0 : app.activeSpeed);
+      } catch (_) {}
+      if (gen != _generation) return false;
+      _transport('seek:$slot');
+      if (ms > 0) _transport('seekAt:$slot:$ms');
+      _usingPlayer = true;
+      _notify();
+      _transport('play');
+      unawaited(player.play().catchError((Object e) {
+        if (gen == _generation) _fail(e);
+      }));
+    } catch (e) {
+      if (gen == _generation) _fail(e);
+      return false;
+    }
+    _queueChanged();
+    return true;
+  }
+
   /// Shared by [startAt] and the automatic move to the next paragraph. When
   /// [gapless] is true and the paragraph is already loaded in the player's
   /// playlist (the normal case), playback jumps straight to that slot; when its
@@ -354,8 +490,8 @@ class PlaybackController extends ChangeNotifier {
     _currentLength = paragraph.length;
     _currentText = paragraph;
     _baseChar = base;
-    _speakText = base > 0 ? paragraph.substring(base) : paragraph;
-    _speakSpans = wordSpans(_speakText);
+    _runPronunciations = Map<String, String>.from(app.pronunciations);
+    _setSpeakText(base > 0 ? paragraph.substring(base) : paragraph, _runPronunciations);
     _timeline = WordTimeline.empty;
     _timelineMeasured = false;
     _spokenChars = base;
@@ -407,6 +543,7 @@ class PlaybackController extends ChangeNotifier {
     _queueLength = 0;
     _queueReady = false;
     _queueDirty = false;
+    _queueClips.clear();
   }
 
   /// Moves playback to paragraph [idx], which is already loaded at playlist
@@ -429,8 +566,7 @@ class PlaybackController extends ChangeNotifier {
     _currentLength = paragraph.length;
     _currentText = paragraph;
     _baseChar = 0;
-    _speakText = paragraph;
-    _speakSpans = wordSpans(paragraph);
+    _setSpeakText(paragraph, _runPronunciations);
     _timeline = WordTimeline.empty;
     _timelineMeasured = false;
     _spokenChars = 0;
@@ -459,10 +595,10 @@ class PlaybackController extends ChangeNotifier {
     try {
       await player.seek(Duration.zero, index: slot);
       if (gen != _generation) return;
-      final clip = _clips[_cacheKey(app, paragraph)];
-      final measured = (clip != null && clip.timings.isNotEmpty) ? WordTimeline.fromTimings(paragraph, clip.timings) : null;
-      _timelineMeasured = measured != null;
-      _timeline = measured ?? WordTimeline.estimate(paragraph, player.duration?.inMilliseconds ?? 0);
+      final clip = slot >= 0 && slot < _queueClips.length ? _queueClips[slot] : null;
+      final timeline = _timelineForText(paragraph, clip, _runPronunciations, fallbackDurationMs: player.duration?.inMilliseconds ?? 0);
+      _timelineMeasured = timeline.measured;
+      _timeline = timeline;
       try {
         await player.setSpeed(app.engineUsesNativeSpeed ? 1.0 : app.activeSpeed);
       } catch (_) {}
@@ -490,8 +626,7 @@ class PlaybackController extends ChangeNotifier {
     _currentLength = paragraph.length;
     _currentText = paragraph;
     _baseChar = baseChar.clamp(0, paragraph.length);
-    _speakText = _baseChar > 0 ? paragraph.substring(_baseChar) : paragraph;
-    _speakSpans = wordSpans(_speakText);
+    _setSpeakText(_baseChar > 0 ? paragraph.substring(_baseChar) : paragraph, _runPronunciations);
     _timeline = WordTimeline.empty;
     _spokenChars = _baseChar;
     // Everything below speaks the clip text: the whole paragraph, or the
@@ -518,7 +653,7 @@ class PlaybackController extends ChangeNotifier {
         _playing = true;
         _notify();
         _setWakelock(true);
-        await tts.speak(text);
+        await tts.speak(_spoken.spoken);
         return;
       }
 
@@ -533,6 +668,7 @@ class PlaybackController extends ChangeNotifier {
       // no stop, reload or gap; later clips are appended as they arrive.
       final files = <_Clip>[clip, ..._preparedRun(app, book, idx)];
       _resetQueue();
+      _queueClips.addAll(files);
       if (player != null) {
         await player.setAudioSources(
           [for (final c in files) AudioSource.file(c.file.path)],
@@ -555,12 +691,9 @@ class PlaybackController extends ChangeNotifier {
         } catch (_) {}
         if (gen != _generation || _pausedDuringSwap()) return;
       }
-      WordTimeline? measured;
-      if (clip.timings.isNotEmpty) {
-        measured = WordTimeline.fromTimings(text, clip.timings);
-      }
-      _timelineMeasured = measured != null;
-      _timeline = measured ?? WordTimeline.estimate(text, player?.duration?.inMilliseconds ?? 0);
+      final timeline = _timelineForText(text, clip, _runPronunciations, fallbackDurationMs: player?.duration?.inMilliseconds ?? 0);
+      _timelineMeasured = timeline.measured;
+      _timeline = timeline;
       _hasPrepared = true;
       _usingPlayer = true;
       _loading = false;
@@ -636,14 +769,15 @@ class PlaybackController extends ChangeNotifier {
         _baseChar = 0;
         _speakText = paragraph;
       }
-      _speakSpans = wordSpans(_speakText);
+      _runPronunciations = Map<String, String>.from(app.pronunciations);
+      _setSpeakText(_speakText, _runPronunciations);
       _spokenChars = _baseChar;
       _loading = false;
       _playing = true;
       _notify();
       _setWakelock(true);
       try {
-        await tts.speak(_speakText);
+        await tts.speak(_spoken.spoken);
       } catch (e) {
         if (gen == _generation) _fail(e);
       }
@@ -723,8 +857,8 @@ class PlaybackController extends ChangeNotifier {
           _currentLength = book.paragraphs[_index].length;
           _currentText = book.paragraphs[_index];
           _baseChar = 0;
-          _speakText = _currentText;
-          _speakSpans = wordSpans(_speakText);
+          _runPronunciations = Map<String, String>.from(app.pronunciations);
+          _setSpeakText(_currentText, _runPronunciations);
           _spokenChars = 0;
           _timeline = WordTimeline.empty;
           _playing = false;
@@ -789,8 +923,8 @@ class PlaybackController extends ChangeNotifier {
       _currentLength = 0;
       _currentText = '';
       _baseChar = 0;
-      _speakText = '';
-      _speakSpans = const [];
+      _runPronunciations = const {};
+      _setSpeakText('', const {});
       _timeline = WordTimeline.empty;
     }
     _loading = false;
@@ -836,9 +970,9 @@ class PlaybackController extends ChangeNotifier {
     return dir;
   }
 
-  /// Cache key covering the engine, its voice settings and the text. Bumped to
-  /// v3 because Edge clips now ship with a word-timing sidecar; older cached
-  /// clips without timings are never reused.
+  /// Cache key covering the engine, its voice settings, the pronunciation
+  /// dictionary and the spoken text. Bumped to v4 so all engines ship their
+  /// clips with word timings and respellings.
   String _cacheKey(AppController app, String text) {
     String voice;
     switch (app.engine) {
@@ -860,13 +994,20 @@ class PlaybackController extends ChangeNotifier {
       case 'chatterbox':
         voice = '${app.chatterboxVoice}|${app.hfToken.isEmpty ? 'anon' : 'token'}';
         break;
+      case 'neutts':
+        voice = app.neuttsVoice;
+        break;
       case 'device':
         voice = '${app.deviceVoiceName}|${app.deviceVoiceLocale}';
         break;
       default:
         voice = '${app.elevenVoiceId}|${app.elevenModel}|${app.elevenSpeed.toStringAsFixed(2)}';
     }
-    return sha1.convert(utf8.encode('v3|${app.engine}|$voice|$text')).toString();
+    // Pronunciations change what the voice says for the same written text, so
+    // the dictionary signature is part of the key and respelled words land in
+    // their own cache entries.
+    final spoken = SpokenText.from(text, app.pronunciations).spoken;
+    return sha1.convert(utf8.encode('v4|${app.engine}|$voice|${pronunciationSignature(app.pronunciations)}|$spoken')).toString();
   }
 
   /// Edge, Callum-like (which runs on Edge Neural) and ElevenLabs return MP3;
@@ -876,7 +1017,7 @@ class PlaybackController extends ChangeNotifier {
   String _clipExtension(String engine) => (engine == 'edge' || engine == 'eleven' || engine == 'callum') ? 'mp3' : 'wav';
 
   /// Engines whose service reports word timings that ship as a sidecar file.
-  bool _hasWordTimings(String engine) => engine == 'edge' || engine == 'callum';
+  bool _hasWordTimings(String engine) => engine == 'edge' || engine == 'callum' || engine == 'neutts' || engine == 'eleven';
 
   Future<_Clip> _getClip(AppController app, String text, int paragraphIndex) async {
     final key = _cacheKey(app, text);
@@ -890,7 +1031,8 @@ class PlaybackController extends ChangeNotifier {
     final needsWords = _hasWordTimings(app.engine);
     // A cached Edge / Callum-like clip is only valid together with its word timings.
     if (await file.exists() && await file.length() > 500 && (!needsWords || await wordsFile.exists())) {
-      final clip = _Clip(file, needsWords ? await _readWords(wordsFile) : const []);
+      final durationMs = ext == 'wav' ? wavDurationMs(await file.readAsBytes()) : 0;
+      final clip = _Clip(file, needsWords ? await _readWords(wordsFile) : const [], durationMs);
       _clips[key] = clip;
       return clip;
     }
@@ -921,13 +1063,16 @@ class PlaybackController extends ChangeNotifier {
   Future<_Clip> _synthesizeToFile(AppController app, String text, File file, File wordsFile) async {
     final Uint8List bytes;
     List<WordTiming> words = const [];
+    // The voice is given the respelled text; the clip is still filed under the
+    // written text so highlighting and progress stay on the paragraph.
+    final spoken = SpokenText.from(text, app.pronunciations).spoken;
     final stub = debugSynth;
     if (stub != null) {
       // Tests replace the voice service with a stub; the bytes still take the
       // same file-writing path as a real clip.
-      bytes = await stub(app, text);
+      bytes = await stub(app, spoken);
     } else {
-      final synth = await _synthesizeFromService(app, text);
+      final synth = await _synthesizeFromService(app, spoken);
       bytes = synth.audio;
       words = synth.words;
     }
@@ -943,40 +1088,46 @@ class PlaybackController extends ChangeNotifier {
     await tmp.writeAsBytes(bytes, flush: true);
     if (await file.exists()) await file.delete();
     final out = await tmp.rename(file.path);
-    return _Clip(out, words);
+    return _Clip(out, words, wavDurationMs(bytes));
   }
 
-  /// Asks the engine's voice service for one paragraph's raw audio.
-  Future<_Synth> _synthesizeFromService(AppController app, String text) async {
+  /// Asks the engine's voice service for one paragraph's raw audio. [spoken]
+  /// is the paragraph with pronunciation respellings applied; that is what the
+  /// voice actually says. Engines that report word timings return them too.
+  Future<_Synth> _synthesizeFromService(AppController app, String spoken) async {
     switch (app.engine) {
       case 'callum':
         final preset = CallumTts.presetById(app.callumPresetId);
         final result = await EdgeTts.synthesize(
-          text: text,
+          text: spoken,
           voice: CallumTts.voiceId,
           ratePercent: preset.ratePercent,
           pitchHz: preset.pitchHz,
         );
         return _Synth(result.audio, result.words);
       case 'kokoro':
-        return _Synth(await KokoroTts.synthesize(text: text, voice: app.kokoroVoice, speed: app.kokoroSpeed));
+        return _Synth(await KokoroTts.synthesize(text: spoken, voice: app.kokoroVoice, speed: app.kokoroSpeed));
       case 'kitten':
-        return _Synth(await KittenTts.synthesize(text: text, voice: app.kittenVoice));
+        return _Synth(await KittenTts.synthesize(text: spoken, voice: app.kittenVoice));
       case 'supertonic':
-        return _Synth(await SupertonicTts.synthesize(text: text, voice: app.supertonicVoice));
+        return _Synth(await SupertonicTts.synthesize(text: spoken, voice: app.supertonicVoice));
+      case 'neutts':
+        final result = await NeuttsTts.synthesize(text: spoken, voice: app.neuttsVoice);
+        return _Synth(result.audio, result.words);
       case 'chatterbox':
-        return _Synth(await ChatterboxTts.synthesize(text: text, token: app.hfToken.trim().isEmpty ? null : app.hfToken.trim()));
+        return _Synth(await ChatterboxTts.synthesize(text: spoken, token: app.hfToken.trim().isEmpty ? null : app.hfToken.trim()));
       case 'eleven':
-        return _Synth(await ElevenLabsApi.synthesize(
+        final result = await ElevenLabsApi.synthesizeWithTimings(
           apiKey: app.elevenApiKey,
           voiceId: app.elevenVoiceId,
-          text: text,
+          text: spoken,
           modelId: app.elevenModel,
           speed: app.elevenSpeed,
-        ));
+        );
+        return _Synth(result.audio, result.words);
       default:
         final result = await EdgeTts.synthesize(
-          text: text,
+          text: spoken,
           voice: app.edgeVoice,
           ratePercent: app.edgeRatePercent,
           pitchHz: app.edgePitchHz,
@@ -1081,6 +1232,7 @@ class PlaybackController extends ChangeNotifier {
         if (gen != _generation || !_queueReady) return;
         if (trimmed) {
           _queueLength = keep;
+          if (_queueClips.length > keep) _queueClips.removeRange(keep, _queueClips.length);
           _transport('trim:$keep');
         }
       }
@@ -1104,6 +1256,7 @@ class PlaybackController extends ChangeNotifier {
         await Future<void>.delayed(Duration.zero);
       }
       if (gen != _generation || !_queueReady) return;
+      _queueClips.add(clip);
       _queueLength++;
       _transport('append:$next');
     }
@@ -1135,14 +1288,16 @@ class PlaybackController extends ChangeNotifier {
     _currentLength = paragraph.length;
     _currentText = paragraph;
     _baseChar = 0;
-    _speakText = paragraph;
-    _speakSpans = wordSpans(paragraph);
+    _setSpeakText(paragraph, _runPronunciations);
     _timeline = WordTimeline.empty;
     _timelineMeasured = false;
-    final clip = _clips[_cacheKey(app, paragraph)];
-    final measured = (clip != null && clip.timings.isNotEmpty) ? WordTimeline.fromTimings(paragraph, clip.timings) : null;
-    _timelineMeasured = measured != null;
-    _timeline = measured ?? WordTimeline.estimate(paragraph, _player?.duration?.inMilliseconds ?? 0);
+    // The clip actually queued in the run is the one whose timings line up
+    // with what the player is about to say for this paragraph.
+    final slot = pi - _queueStart;
+    final clip = slot >= 0 && slot < _queueClips.length ? _queueClips[slot] : _clips[_cacheKey(app, paragraph)];
+    final timeline = _timelineForText(paragraph, clip, _runPronunciations, fallbackDurationMs: _player?.duration?.inMilliseconds ?? 0);
+    _timelineMeasured = timeline.measured;
+    _timeline = timeline;
     _spokenChars = 0;
     _error = null;
     _hasPrepared = true;
@@ -1228,12 +1383,14 @@ class PlaybackController extends ChangeNotifier {
 }
 
 /// A synthesised paragraph clip and, when the engine reports them, its word
-/// timings (Edge Neural). Other engines leave [timings] empty and the player
-/// falls back to a weighted estimate anchored to the audio clock.
+/// timings. [durationMs] is the clip's own PCM duration for WAV clips (0 for
+/// MP3 or test stubs); when timings are missing the player falls back to a
+/// weighted estimate anchored to the clip duration and the audio clock.
 class _Clip {
   final File file;
   final List<WordTiming> timings;
-  const _Clip(this.file, this.timings);
+  final int durationMs;
+  const _Clip(this.file, this.timings, [this.durationMs = 0]);
 }
 
 /// Raw audio bytes from a voice service plus the word timings it reported.

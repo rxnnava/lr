@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models.dart';
+import 'pronunciation.dart';
 
 const List<String> kAllTabs = ['home', 'library', 'web', 'atsu', 'settings'];
 
@@ -66,7 +67,7 @@ class AppController extends ChangeNotifier {
   List<String> visibleTabs = List.of(kAllTabs);
 
   // Speech
-  String engine = 'edge'; // edge | callum | kokoro | kitten | supertonic | chatterbox | device | eleven
+  String engine = 'edge'; // edge | callum | kokoro | kitten | supertonic | neutts | chatterbox | device | eleven
   String edgeVoice = 'en-GB-RyanNeural';
   String edgeVoiceName = 'Ryan';
   int edgeRatePercent = 0;
@@ -90,6 +91,11 @@ class AppController extends ChangeNotifier {
   String supertonicVoiceName = 'Male 1';
   String chatterboxVoice = 'turbo';
   String chatterboxVoiceName = 'Turbo';
+  String neuttsVoice = 'arthur';
+  String neuttsVoiceName = 'Arthur';
+  // Written word -> respelling sent to the voice (e.g. "read" -> "red").
+  // Highlighting and progress always stay on the written text.
+  Pronunciations pronunciations = {};
   // Free Callum-like narrator (Edge Neural's warm British voice, tuned). The
   // ElevenLabs Callum voice found in the user's own account is `callumVoice`.
   String callumPresetId = 'warm';
@@ -139,7 +145,7 @@ class AppController extends ChangeNotifier {
       visibleTabs = List.of(kAllTabs);
     }
 
-    engine = _oneOf(p.getString('lumen.v2.engine'), ['edge', 'callum', 'kokoro', 'kitten', 'supertonic', 'chatterbox', 'device', 'eleven'], 'edge');
+    engine = _oneOf(p.getString('lumen.v2.engine'), ['edge', 'callum', 'kokoro', 'kitten', 'supertonic', 'neutts', 'chatterbox', 'device', 'eleven'], 'edge');
     edgeVoice = p.getString('lumen.v2.edgeVoice') ?? 'en-GB-RyanNeural';
     edgeVoiceName = p.getString('lumen.v2.edgeVoiceName') ?? 'Ryan';
     edgeRatePercent = (p.getInt('lumen.v2.edgeRatePercent') ?? 0).clamp(-50, 100);
@@ -179,6 +185,20 @@ class AppController extends ChangeNotifier {
     supertonicVoiceName = p.getString('lumen.v2.supertonicVoiceName') ?? 'Male 1';
     chatterboxVoice = p.getString('lumen.v2.chatterboxVoice') ?? 'turbo';
     chatterboxVoiceName = p.getString('lumen.v2.chatterboxVoiceName') ?? 'Turbo';
+    neuttsVoice = p.getString('lumen.v2.neuttsVoice') ?? 'arthur';
+    neuttsVoiceName = p.getString('lumen.v2.neuttsVoiceName') ?? 'Arthur';
+    pronunciations = {};
+    try {
+      final rawPron = p.getString('lumen.v2.pronunciations');
+      if (rawPron != null) {
+        final decoded = jsonDecode(rawPron);
+        if (decoded is Map) {
+          pronunciations = normalizePronunciations(decoded.map((k, v) => MapEntry(k.toString(), v.toString())));
+        }
+      }
+    } catch (_) {
+      pronunciations = {};
+    }
     cloudSpeed = (p.getDouble('lumen.v2.cloudSpeed') ?? 1.0).clamp(0.5, 2.0);
     hfToken = p.getString('lumen.v2.hfToken') ?? '';
 
@@ -369,6 +389,8 @@ class AppController extends ChangeNotifier {
         return supertonicVoiceName;
       case 'chatterbox':
         return chatterboxVoiceName;
+      case 'neutts':
+        return neuttsVoiceName;
       case 'device':
         return deviceVoiceName.isEmpty ? 'System voice' : deviceVoiceName;
       case 'eleven':
@@ -390,6 +412,8 @@ class AppController extends ChangeNotifier {
         return 'Supertonic 3';
       case 'chatterbox':
         return 'Chatterbox Turbo';
+      case 'neutts':
+        return 'NeuTTS Mini 1';
       case 'device':
         return 'On-device';
       case 'eleven':
@@ -455,6 +479,16 @@ class AppController extends ChangeNotifier {
     engine = 'chatterbox';
     _prefs?.setString('lumen.v2.chatterboxVoice', v.id);
     _prefs?.setString('lumen.v2.chatterboxVoiceName', v.name);
+    _prefs?.setString('lumen.v2.engine', engine);
+    notifyListeners();
+  }
+
+  void selectNeuttsVoice(VoiceOption v) {
+    neuttsVoice = v.id;
+    neuttsVoiceName = v.name;
+    engine = 'neutts';
+    _prefs?.setString('lumen.v2.neuttsVoice', v.id);
+    _prefs?.setString('lumen.v2.neuttsVoiceName', v.name);
     _prefs?.setString('lumen.v2.engine', engine);
     notifyListeners();
   }
@@ -550,6 +584,8 @@ class AppController extends ChangeNotifier {
         return 'Supertonic 3 has no pitch control — use speed instead.';
       case 'chatterbox':
         return 'Chatterbox Turbo has no pitch control — use speed instead.';
+      case 'neutts':
+        return 'NeuTTS Mini 1 has no pitch control — use speed instead.';
       default:
         return 'ElevenLabs voices have no pitch control — use speed instead.';
     }
@@ -589,6 +625,7 @@ class AppController extends ChangeNotifier {
       case 'kitten':
       case 'supertonic':
       case 'chatterbox':
+      case 'neutts':
         return cloudSpeed;
       case 'device':
         return (deviceRate * 2.0).clamp(0.5, 2.0);
@@ -610,6 +647,7 @@ class AppController extends ChangeNotifier {
       case 'kitten':
       case 'supertonic':
       case 'chatterbox':
+      case 'neutts':
         setCloudSpeed(speed);
         break;
       case 'device':
@@ -624,6 +662,45 @@ class AppController extends ChangeNotifier {
     cloudSpeed = v.clamp(0.5, 2.0);
     _prefs?.setDouble('lumen.v2.cloudSpeed', cloudSpeed);
     notifyListeners();
+  }
+
+  /// Adds or replaces a pronunciation: every whole word matching [word]
+  /// (ignoring case and punctuation) is sent to the voice as [respelling].
+  /// Returns false when the word or respelling is empty or not a single word.
+  bool setPronunciation(String word, String respelling) {
+    if (!isValidPronunciationWord(word)) return false;
+    final value = cleanPronunciation(respelling);
+    if (!isValidRespelling(value)) return false;
+    final key = normalizePronunciationKey(word);
+    pronunciations = {...pronunciations, key: value};
+    _savePronunciations();
+    notifyListeners();
+    return true;
+  }
+
+  /// Removes the pronunciation for [word] if one exists.
+  void removePronunciation(String word) {
+    final key = normalizePronunciationKey(word);
+    if (!pronunciations.containsKey(key)) return;
+    final next = Map<String, String>.from(pronunciations)..remove(key);
+    pronunciations = next;
+    _savePronunciations();
+    notifyListeners();
+  }
+
+  void clearPronunciations() {
+    if (pronunciations.isEmpty) return;
+    pronunciations = {};
+    _prefs?.remove('lumen.v2.pronunciations');
+    notifyListeners();
+  }
+
+  void _savePronunciations() {
+    if (pronunciations.isEmpty) {
+      _prefs?.remove('lumen.v2.pronunciations');
+    } else {
+      _prefs?.setString('lumen.v2.pronunciations', jsonEncode(pronunciations));
+    }
   }
 
   /// Stores an optional Hugging Face token (hf_…) used only for Chatterbox

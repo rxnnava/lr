@@ -17,9 +17,12 @@ import 'package:lumen_reader/core/app_controller.dart';
 import 'package:lumen_reader/core/callum_tts.dart';
 import 'package:lumen_reader/core/chatterbox_tts.dart';
 import 'package:lumen_reader/core/edge_tts.dart';
+import 'package:lumen_reader/core/elevenlabs_api.dart';
 import 'package:lumen_reader/core/gradio_tts.dart';
 import 'package:lumen_reader/core/kitten_tts.dart';
+import 'package:lumen_reader/core/neutts_tts.dart';
 import 'package:lumen_reader/core/playback.dart';
+import 'package:lumen_reader/core/pronunciation.dart';
 import 'package:lumen_reader/core/scope.dart';
 import 'package:lumen_reader/core/supertonic_tts.dart';
 import 'package:lumen_reader/core/wav_join.dart';
@@ -1766,6 +1769,567 @@ void main() {
       final outer = (rich.text as TextSpan).children!.first as TextSpan;
       expect(outer.children!.cast<TextSpan>().single.style!.color, Colors.white);
 
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      controller.dispose();
+      playback.dispose();
+    });
+  });
+
+  group('Pronunciation guide', () {
+    test('normalizes entries, validates them and builds a stable signature', () {
+      expect(normalizePronunciationKey('Read!'), 'read');
+      expect(normalizePronunciationKey("Don't"), 'dont');
+      expect(cleanPronunciation('  EYE   ther  '), 'EYE ther');
+      expect(isValidPronunciationWord('read'), isTrue);
+      expect(isValidPronunciationWord("don't"), isTrue);
+      expect(isValidPronunciationWord('two words'), isFalse);
+      expect(isValidPronunciationWord('   '), isFalse);
+      expect(isValidPronunciationWord('...'), isFalse);
+      expect(isValidRespelling('red'), isTrue);
+      expect(isValidRespelling('  ... '), isFalse);
+      // Keys normalize like the reader's word lookup; unusable respellings drop out.
+      final norm = normalizePronunciations({'Read!': ' red ', '': 'x', 'bad two': 'y', 'gif': '...'});
+      expect(norm, {'read': 'red', 'badtwo': 'y'});
+      expect(pronunciationSignature({'gif': 'jif', 'read': 'red'}), pronunciationSignature({'read': 'red', 'gif': 'jif'}));
+      expect(pronunciationSignature({'read': 'red'}), isNot(pronunciationSignature({'read': 'reed'})));
+      expect(pronunciationSignature({}), '');
+    });
+
+    test('spoken text applies respellings while display cuts stay on whole written words', () {
+      final s = SpokenText.from('Please read this, read it again.', {'read': 'red'});
+      expect(s.spoken, 'Please red this, red it again.');
+      expect(s.hasReplacements, isTrue);
+      expect(s.displayCutForSpokenEnd(0), 0);
+      expect(s.displayCutForSpokenEnd(7), 6); // "Please"
+      // Inside the respelled word nothing of "read" counts as read yet.
+      expect(s.displayCutForSpokenEnd(8), 6);
+      expect(s.displayCutForSpokenEnd(9), 6);
+      expect(s.displayCutForSpokenEnd(10), 11); // "red" finished -> "read"
+      expect(s.displayCutForSpokenEnd(16), 17); // "this,"
+      expect(s.displayCutForSpokenEnd(20), 22); // second "read"
+      expect(s.displayCutForSpokenEnd(30), 32); // whole paragraph
+      expect(s.displayCutForSpokenEnd(999), 32);
+
+      // A multi-word respelling only completes once its sound is finished.
+      final either = SpokenText.from('either way', {'either': 'EYE ther'});
+      expect(either.spoken, 'EYE ther way');
+      expect(either.displayCutForSpokenEnd(3), 0);
+      expect(either.displayCutForSpokenEnd(5), 0);
+      expect(either.displayCutForSpokenEnd(8), 6);
+      expect(either.displayCutForSpokenEnd(13), 10);
+
+      // No dictionary: the spoken text is the written text, untouched.
+      final plain = SpokenText.from('Hello world', const {});
+      expect(plain.spoken, 'Hello world');
+      expect(plain.hasReplacements, isFalse);
+      expect(plain.displayCutForSpokenEnd(5), 5);
+      expect(SpokenText.from('', {'read': 'red'}).spoken, '');
+    });
+
+    test('pronunciation entries validate, persist across reloads and clear', () async {
+      final app = AppController();
+      await app.load();
+      expect(app.setPronunciation('Read!', '  red '), isTrue);
+      expect(app.pronunciations, {'read': 'red'});
+      expect(app.setPronunciation('two words', 'x'), isFalse);
+      expect(app.setPronunciation('gif', '...'), isFalse);
+      expect(app.pronunciations, {'read': 'red'});
+      expect(app.setPronunciation('GIF', 'jif'), isTrue);
+      expect(app.setPronunciation('read', 'reed'), isTrue, reason: 'saving the same word again replaces it');
+      final prefs = await SharedPreferences.getInstance();
+      expect(jsonDecode(prefs.getString('lumen.v2.pronunciations')!), {'read': 'reed', 'gif': 'jif'});
+
+      final again = AppController();
+      await again.load();
+      expect(again.pronunciations, {'read': 'reed', 'gif': 'jif'});
+      again.removePronunciation(' Read ');
+      expect(again.pronunciations, {'gif': 'jif'});
+      again.clearPronunciations();
+      expect(again.pronunciations, isEmpty);
+      expect(prefs.getString('lumen.v2.pronunciations'), isNull);
+
+      // A damaged stored value never breaks loading.
+      SharedPreferences.setMockInitialValues({'lumen.v2.pronunciations': 'not json'});
+      final broken = AppController();
+      await broken.load();
+      expect(broken.pronunciations, isEmpty);
+    });
+
+    test('measured timelines follow respelled words and stay on written cuts', () {
+      const text = 'Please read this, then read it again.';
+      final words = const [
+        WordTiming(startMs: 0, endMs: 300, text: 'Please'),
+        WordTiming(startMs: 300, endMs: 560, text: 'red'),
+        WordTiming(startMs: 560, endMs: 800, text: 'this'),
+        WordTiming(startMs: 900, endMs: 1100, text: 'then'),
+        WordTiming(startMs: 1100, endMs: 1400, text: 'red'),
+        WordTiming(startMs: 1400, endMs: 1600, text: 'it'),
+        WordTiming(startMs: 1600, endMs: 2000, text: 'again'),
+      ];
+      final tl = WordTimeline.fromTimings(text, words, pronunciations: {'read': 'red'})!;
+      expect(tl.measured, isTrue);
+      expect(tl.cutChars, [6, 11, 17, 22, 27, 30, 37]);
+      expect(tl.startMs, [0, 300, 560, 900, 1100, 1400, 1600]);
+      expect(tl.charsAtMs(299), 6);
+      expect(tl.charsAtMs(300), 11);
+      expect(tl.charsAtMs(1099), 22);
+      expect(tl.charsAtMs(1100), 27);
+
+      // Without the dictionary the voice said "red" for the written "read",
+      // so that word cannot be timed and waits for the following word.
+      final noDict = WordTimeline.fromTimings(text, words)!;
+      expect(noDict.startMs[1], 560);
+    });
+
+    test('timings split inside a contraction or a respelling still line up', () {
+      const text = "Don't read either.";
+      final tl = WordTimeline.fromTimings(
+        text,
+        const [
+          WordTiming(startMs: 0, endMs: 150, text: 'Don'),
+          WordTiming(startMs: 150, endMs: 250, text: 't'),
+          WordTiming(startMs: 280, endMs: 480, text: 'red'),
+          WordTiming(startMs: 520, endMs: 700, text: 'EYE'),
+          WordTiming(startMs: 700, endMs: 900, text: 'ther'),
+        ],
+        pronunciations: {'read': 'red', 'either': 'EYE-ther'},
+      )!;
+      // "Don't" (0..5), "read" (6..10), "either." (11..18); the contraction and
+      // the respelling were each spoken as two timed parts, which belong to
+      // their single written word.
+      expect(tl.cutChars, [5, 10, 18]);
+      expect(tl.startMs, [0, 280, 520]);
+      expect(tl.endMs, [250, 480, 900]); // whole respelling highlights until it ends
+      expect(tl.charsAtMs(240), 5);
+      expect(tl.charsAtMs(280), 10);
+      expect(tl.charsAtMs(519), 10);
+      expect(tl.charsAtMs(520), 18);
+
+      // Only the respelling is in the dictionary, so "read" has no timing of
+      // its own and waits together with "either." instead of crashing when
+      // the next matching timing sits past the number of written words.
+      final partial = WordTimeline.fromTimings(
+        text,
+        const [
+          WordTiming(startMs: 0, endMs: 150, text: 'Don'),
+          WordTiming(startMs: 150, endMs: 250, text: 't'),
+          WordTiming(startMs: 280, endMs: 480, text: 'red'),
+          WordTiming(startMs: 520, endMs: 700, text: 'EYE'),
+          WordTiming(startMs: 700, endMs: 900, text: 'ther'),
+        ],
+        pronunciations: {'either': 'EYE-ther'},
+      )!;
+      expect(partial.cutChars, [5, 10, 18]);
+      expect(partial.startMs, [0, 520, 520]);
+      expect(partial.endMs, [250, 900, 900]);
+    });
+
+    test('spoken numbers and respellings drive the estimated timeline', () {
+      const text = "Don't stop at 42.";
+      final tl = WordTimeline.fromTimings(text, const [
+        WordTiming(startMs: 0, endMs: 150, text: 'Don'),
+        WordTiming(startMs: 150, endMs: 250, text: 't'),
+        WordTiming(startMs: 300, endMs: 600, text: 'stop'),
+        WordTiming(startMs: 620, endMs: 700, text: 'at'),
+        WordTiming(startMs: 720, endMs: 900, text: 'forty'),
+        WordTiming(startMs: 900, endMs: 1050, text: 'two'),
+      ])!;
+      expect(tl.cutChars, [5, 10, 13, 17]);
+      expect(tl.startMs, [0, 300, 620, 720]);
+      expect(tl.charsAtMs(720), 17);
+
+      // A shorter respelling takes less estimated time; a longer one more.
+      const pair = 'read more';
+      final plain = WordTimeline.estimate(pair, 1000);
+      final shorter = WordTimeline.estimate(pair, 1000, pronunciations: {'read': 'red'});
+      expect(shorter.startMs[1], lessThan(plain.startMs[1]));
+      const pair2 = 'either way';
+      final plain2 = WordTimeline.estimate(pair2, 1000);
+      final longer = WordTimeline.estimate(pair2, 1000, pronunciations: {'either': 'EYE ther'});
+      expect(longer.startMs[1], greaterThan(plain2.startMs[1]));
+    });
+  });
+
+  group('NeuTTS Mini 1', () {
+    const base = 'https://neuphonic-neutts-mini-1.hf.space';
+
+    test('exposes all 20 built-in voices with a keyless CPU payload', () {
+      expect(NeuttsTts.voices.length, 20);
+      expect(NeuttsTts.voices.map((v) => v.id).toSet().length, 20);
+      expect(NeuttsTts.voices.map((v) => v.name).toList(), [
+        'Arthur', 'Nora', 'Jonas', 'Lena', 'Javier', 'Valeria', 'Camille', 'Louis', 'Elise', 'Giulia',
+        'Luca', 'Haruka', 'Ren', 'Minji', 'Junho', 'Rafael', 'Sofia', 'Wei', 'Lin', 'Jun',
+      ]);
+      expect(NeuttsTts.voices.every((v) => v.engine == 'neutts'), isTrue);
+      expect(NeuttsTts.voices.where((v) => v.locale == 'en').length, 2);
+      expect(NeuttsTts.voices.where((v) => v.locale == 'de').length, 2);
+      expect(NeuttsTts.voices.where((v) => v.locale == 'fr').length, 3);
+      expect(NeuttsTts.voices.where((v) => v.locale == 'zh').length, 3);
+      expect(NeuttsTts.voices.where((v) => v.locale == 'ja').length, 2);
+      expect(NeuttsTts.isKnownVoice('arthur'), isTrue);
+      expect(NeuttsTts.isKnownVoice('nope'), isFalse);
+      expect(NeuttsTts.voiceById('nope').id, 'arthur');
+      expect(NeuttsTts.voiceById('wei').name, 'Wei');
+      expect(NeuttsTts.languageNameFor(NeuttsTts.voiceById('jonas')), 'German');
+      expect(NeuttsTts.payload('Hello there', NeuttsTts.voiceById('arthur')), ['Hello there', 'English', 'Built-in voice', 'Arthur', null, null, '']);
+      expect(NeuttsTts.payload('Hallo', NeuttsTts.voiceById('jonas')).sublist(1, 4), ['German', 'Built-in voice', 'Jonas']);
+      expect(NeuttsTts.payload('你好', NeuttsTts.voiceById('wei')).sublist(1, 4), ['Chinese', 'Built-in voice', 'Wei']);
+    });
+
+    test('choosing a NeuTTS voice switches engine and persists across reloads', () async {
+      final app = AppController();
+      await app.load();
+      app.selectNeuttsVoice(NeuttsTts.voiceById('sofia'));
+      expect(app.engine, 'neutts');
+      expect(app.neuttsVoice, 'sofia');
+      expect(app.neuttsVoiceName, 'Sofia');
+      expect(app.activeVoiceLabel, 'Sofia');
+      expect(app.activeEngineLabel, 'NeuTTS Mini 1');
+      expect(app.engineSupportsPitch, isFalse);
+      expect(app.pitchSupportNote, contains('no pitch control'));
+      expect(app.engineUsesNativeSpeed, isFalse);
+      expect(app.activeSpeed, 1.0);
+      app.setActiveSpeed(1.3);
+      expect(app.cloudSpeed, 1.3);
+      expect(app.activeSpeed, 1.3);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('lumen.v2.engine'), 'neutts');
+      expect(prefs.getString('lumen.v2.neuttsVoice'), 'sofia');
+      expect(prefs.getString('lumen.v2.neuttsVoiceName'), 'Sofia');
+
+      final again = AppController();
+      await again.load();
+      expect(again.engine, 'neutts');
+      expect(again.neuttsVoice, 'sofia');
+      expect(again.activeVoiceLabel, 'Sofia');
+      expect(again.activeEngineLabel, 'NeuTTS Mini 1');
+      expect(again.activeSpeed, 1.3);
+    });
+
+    test('streamed feed updates are de-duplicated by item key', () {
+      final seen = <int, List<WordTiming>>{};
+      final blank = {'k': 0, 'w': []};
+      final one = {'k': 1, 'w': [['One', 0, 0.24]]};
+      final two = {'k': 2, 'w': [['two', 0.24, 0.44]]};
+      final done = {'k': 3, 'w': []};
+      expect(NeuttsTts.wordsFromFeed([[blank]], seen), isEmpty);
+      expect(NeuttsTts.wordsFromFeed([[blank, one]], seen).map((w) => w.text).toList(), ['One']);
+      // The same cumulative frame arriving again adds nothing twice.
+      final grown = NeuttsTts.wordsFromFeed([[blank, one, two, done]], seen);
+      expect(grown.map((w) => w.text).toList(), ['One', 'two']);
+      expect(grown[0].startMs, 0);
+      expect(grown[0].endMs, 240);
+      expect(grown[1].startMs, 240);
+      expect(grown[1].endMs, 440);
+      // Malformed frames and entries are ignored.
+      expect(NeuttsTts.wordsFromFeed(null, seen), isEmpty);
+      expect(NeuttsTts.wordsFromFeed(['not a feed'], seen), isEmpty);
+      final messy = <int, List<WordTiming>>{};
+      NeuttsTts.wordsFromFeed([
+        [
+          {'k': 1, 'w': [['ok', 0, 0.5], ['bad'], 'junk', [42, 0, 1]]},
+        ],
+        [],
+      ], messy);
+      expect(messy[1]!.map((w) => w.text).toList(), ['ok', '42']);
+    });
+
+    test('synthesizes through the public Space, streams word timings and offsets chunks', () async {
+      final long1 = 'A' * 290;
+      final long2 = 'B' * 20;
+      final audio1 = _wav(24000);
+      final audio2 = _wav(12000);
+      var posts = 0;
+      final bodies = <List<dynamic>>[];
+      http.Response sse(String body) => http.Response(body, 200, headers: {'content-type': 'text/event-stream'});
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (request.method == 'POST' && url == base + '/gradio_api/call/generate') {
+          posts++;
+          bodies.add((jsonDecode(request.body) as Map<String, dynamic>)['data'] as List<dynamic>);
+          return http.Response(jsonEncode({'event_id': 'e' + posts.toString()}), 200);
+        }
+        if (request.method == 'GET' && url == base + '/gradio_api/call/generate/e1') {
+          return sse(
+            'event: generating\n'
+            'data: ' + jsonEncode([[{'k': 1, 'w': [[long1, 0, 0.5]]}], []]) + '\n\n'
+            'event: complete\n'
+            'data: ' + jsonEncode([null, {'path': '/o1.wav', 'url': base + '/gradio_api/file=/o1.wav'}]) + '\n\n',
+          );
+        }
+        if (request.method == 'GET' && url == base + '/gradio_api/call/generate/e2') {
+          return sse(
+            'event: generating\n'
+            'data: ' + jsonEncode([[{'k': 1, 'w': [[long2, 0, 0.25]]}], []]) + '\n\n'
+            'event: complete\n'
+            'data: ' + jsonEncode([null, {'path': '/o2.wav', 'url': base + '/gradio_api/file=/o2.wav'}]) + '\n\n',
+          );
+        }
+        if (url == base + '/gradio_api/file=/o1.wav') return http.Response.bytes(audio1, 200);
+        if (url == base + '/gradio_api/file=/o2.wav') return http.Response.bytes(audio2, 200);
+        return http.Response('not found', 404);
+      });
+
+      final result = await NeuttsTts.synthesize(text: long1 + ' ' + long2, voice: 'arthur', client: client);
+      expect(posts, 2, reason: 'text over the 300 character cap is split into two requests');
+      expect(bodies[0], [long1, 'English', 'Built-in voice', 'Arthur', null, null, '']);
+      expect(bodies[1], [long2, 'English', 'Built-in voice', 'Arthur', null, null, '']);
+      expect(result.audio.length, 44 + 48000 + 24000);
+      expect(result.words.length, 2);
+      expect(result.words[0].text, long1);
+      expect(result.words[0].startMs, 0);
+      expect(result.words[0].endMs, 500);
+      // The second chunk's words are shifted by the first clip's real length.
+      expect(result.words[1].text, long2);
+      expect(result.words[1].startMs, 1000);
+      expect(result.words[1].endMs, 1250);
+
+      // The resulting timings map onto the long paragraph for measured highlighting.
+      final tl = WordTimeline.fromTimings(long1 + ' ' + long2, result.words)!;
+      expect(tl.measured, isTrue);
+      expect(tl.startMs, [0, 1000]);
+      expect(tl.cutChars, [290, 311]);
+    });
+  });
+
+  group('ElevenLabs alignment', () {
+    test('character alignment becomes whole-word timings', () {
+      final words = ElevenLabsApi.wordsFromAlignment({
+        'characters': ['H', 'i', ' ', 't', 'h', 'e', 'r', 'e', '!'],
+        'character_start_times_seconds': [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.5],
+        'character_end_times_seconds': [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.5, 0.6],
+      });
+      expect(words.length, 2);
+      expect(words[0].text, 'Hi');
+      expect(words[0].startMs, 0);
+      expect(words[0].endMs, 100);
+      expect(words[1].text, 'there!');
+      expect(words[1].startMs, 150);
+      expect(words[1].endMs, 600);
+      expect(ElevenLabsApi.wordsFromAlignment(null), isEmpty);
+      expect(ElevenLabsApi.wordsFromAlignment({'characters': 'x'}), isEmpty);
+
+      // A chunk may carry several characters at one time; they stay one word.
+      final multi = ElevenLabsApi.wordsFromAlignment({
+        'characters': ['He', 'llo', ' ', 'you'],
+        'character_start_times_seconds': [0, 0.1, 0.2, 0.3],
+        'character_end_times_seconds': [0.1, 0.2, 0.3, 0.5],
+      });
+      expect(multi.map((w) => w.text).toList(), ['Hello', 'you']);
+      expect(multi[0].startMs, 0);
+      expect(multi[0].endMs, 200);
+      expect(multi[1].startMs, 300);
+      expect(multi[1].endMs, 500);
+
+      final tl = WordTimeline.fromTimings('Hi there!', words)!;
+      expect(tl.cutChars, [2, 9]);
+      expect(tl.charsAtMs(100), 2);
+      expect(tl.charsAtMs(150), 9);
+    });
+  });
+
+  group('Reader pronunciation and playlist seek', () {
+    late Directory dir;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('lumen_seek_');
+    });
+    tearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    Future<void> settleUntil(bool Function() done, String what) async {
+      final sw = Stopwatch()..start();
+      while (!done()) {
+        if (sw.elapsed > const Duration(seconds: 10)) fail('Timed out waiting for ' + what);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    PlaybackController pretend(AppController controller, {void Function(String text)? onSynth}) {
+      return PlaybackController(enableAudio: false)
+        ..debugCacheDir = dir.path
+        ..debugPretendPlayer = true
+        ..debugSynth = (app, text) async {
+          onSynth?.call(text);
+          return _wav(24000); // 1.0 s of 24 kHz PCM
+        };
+    }
+
+    test('respellings change what the voice says and invalidate only the affected clip', () async {
+      final controller = AppController();
+      await controller.load();
+      controller.setEngine('kitten');
+      const para = 'Please read this, read it again.';
+      final book = controller.addAndOpen(_book('pr2', paragraphs: const [para, 'Another line.']));
+      final calls = <String>[];
+      final playback = pretend(controller, onSynth: calls.add);
+
+      await playback.startAt(controller, book, 0);
+      await settleUntil(() => calls.length >= 2, 'both clips to be synthesized; calls=' + calls.toString());
+      expect(calls.toSet(), {para, 'Another line.'});
+
+      // Add a pronunciation: the paragraph is synthesized again with "red".
+      controller.setPronunciation('read', 'red');
+      await playback.startAt(controller, book, 0);
+      await settleUntil(() => calls.length >= 4, 'the respelled paragraph and its lookahead; calls=' + calls.toString());
+      expect(calls.sublist(2).toSet(), {'Please red this, red it again.', 'Another line.'});
+
+      // The written text is still what the reader highlights: a timeline cut
+      // on the clip text lands on whole written words.
+      playback.debugSetSpokenChars(11); // through the first "read"
+      expect(playback.spokenChars, 11);
+      playback.debugSetSpokenChars(14); // inside "this" snaps back to its start
+      expect(playback.spokenChars, 12);
+      playback.debugSetSpokenChars(18); // "this,"
+      expect(playback.spokenChars, 18);
+
+      // Restoring the old dictionary reuses the first clip from cache.
+      controller.removePronunciation('read');
+      final before = calls.length;
+      await playback.startAt(controller, book, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(calls.length, before, reason: 'the original clip is still cached under its own key');
+
+      await playback.stop();
+      playback.dispose();
+      controller.dispose();
+    });
+
+    test('seeking to a word inside the loaded playlist only seeks the player', () async {
+      final controller = AppController();
+      await controller.load();
+      controller.setEngine('kitten');
+      const paragraphs = ['One two three four.', 'Second line here.'];
+      final book = controller.addAndOpen(_book('seek1', paragraphs: paragraphs));
+      final playback = pretend(controller);
+      final log = playback.debugTransportLog;
+
+      await playback.startAt(controller, book, 0);
+      await settleUntil(() => log.contains('load:2') || log.contains('append:1'), 'the whole run to be loaded; log=' + log.toString());
+      // "three" is the third word of the first paragraph.
+      final expectedMs = WordTimeline.estimate(paragraphs[0], 1000).startMs[2];
+      final before = log.length;
+      final handled = await playback.seekToChar(controller, book, 0, startChar: 8);
+      expect(handled, isTrue);
+      expect(playback.index, 0);
+      expect(playback.spokenChars, 8);
+      expect(playback.isPlaying, isTrue);
+      expect(playback.isLoading, isFalse);
+      expect(log.sublist(before), ['seek:0', 'seekAt:0:' + expectedMs.toString(), 'play']);
+      expect(log.where((e) => e == 'stop').length, 1, reason: 'seeking never reloads the run: ' + log.toString());
+      expect(log.where((e) => e.startsWith('load:')).length, 1);
+      expect(controller.bookById('seek1')!.paragraphIndex, 0);
+
+      // A word in a later paragraph of the same run seeks to that slot.
+      final atNext = log.length;
+      final handledNext = await playback.seekToChar(controller, book, 1, startChar: 0);
+      expect(handledNext, isTrue);
+      expect(playback.index, 1);
+      expect(playback.spokenChars, 0);
+      expect(log.sublist(atNext), ['seek:1', 'play']);
+
+      // Mid-word taps count from the start of that word.
+      final atFirst = log.length;
+      final handledFirst = await playback.seekToChar(controller, book, 0, startChar: 12);
+      expect(handledFirst, isTrue);
+      expect(playback.spokenChars, 8);
+      expect(log.sublist(atFirst), ['seek:0', 'seekAt:0:' + expectedMs.toString(), 'play']);
+
+      // Changing the dictionary mid-run makes the loaded clips stale: the
+      // shortcut declines so the reader reloads in the new pronunciation.
+      controller.setPronunciation('one', 'won');
+      expect(await playback.seekToChar(controller, book, 0, startChar: 0), isFalse);
+      expect(log.length, greaterThanOrEqualTo(atFirst + 3));
+
+      await playback.stop();
+      playback.dispose();
+      controller.dispose();
+    });
+
+    test('words without any timeline fall back instead of seeking blindly', () async {
+      final controller = AppController();
+      await controller.load();
+      controller.setEngine('kitten');
+      final book = controller.addAndOpen(_book('seek2', paragraphs: const ['Alpha beta gamma.', 'Next one.']));
+      // A non-WAV stub has no clip duration and no timings, so the time of a
+      // mid-paragraph word is unknown; only the paragraph start can be seeked.
+      final playback = PlaybackController(enableAudio: false)
+        ..debugCacheDir = dir.path
+        ..debugPretendPlayer = true
+        ..debugSynth = (app, text) async => Uint8List.fromList(List<int>.filled(600, 7));
+      final log = playback.debugTransportLog;
+      await playback.startAt(controller, book, 0);
+      await settleUntil(() => log.contains('load:2') || log.contains('append:1'), 'the whole run to be loaded; log=' + log.toString());
+      expect(await playback.seekToChar(controller, book, 0, startChar: 6), isFalse);
+      expect(await playback.seekToChar(controller, book, 0, startChar: 0), isTrue);
+      expect(log.last, 'play');
+      await playback.stop();
+      playback.dispose();
+      controller.dispose();
+    });
+
+    testWidgets('pronunciation guide sheet adds, edits and removes words', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      controller.setReaderTheme('pureDark');
+      final playback = PlaybackController(enableAudio: false);
+      controller.addAndOpen(_book('pr3', paragraphs: const ['Please read this.']));
+
+      await tester.pumpWidget(AnimatedBuilder(
+        animation: Listenable.merge([controller, playback]),
+        builder: (_, _) => LumenScope(
+          app: controller,
+          playback: playback,
+          child: MaterialApp(theme: buildLumenTheme(Brightness.light), home: const ReaderScreen(bookId: 'pr3')),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Pronunciation guide'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pronunciation guide'), findsOneWidget);
+      expect(find.textContaining('No words yet.'), findsOneWidget);
+
+      // Two words are rejected with a plain hint and nothing is saved.
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-word')), 'two words');
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-say')), 'x');
+      await tester.tap(find.text('Save pronunciation'));
+      await tester.pump();
+      expect(controller.pronunciations, isEmpty);
+      expect(find.text('Type one word, like read or GIF.'), findsOneWidget);
+
+      // A valid entry is saved in normalized form and shown in the list.
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-word')), 'Read');
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-say')), 'red');
+      await tester.tap(find.text('Save pronunciation'));
+      await tester.pumpAndSettle();
+      expect(controller.pronunciations, {'read': 'red'});
+      expect(find.textContaining('No words yet.'), findsNothing);
+      expect(find.byTooltip('Remove pronunciation for read'), findsOneWidget);
+      expect(find.byTooltip('Edit pronunciation for read'), findsOneWidget);
+
+      // Editing loads the entry into the fields; saving replaces it.
+      await tester.tap(find.byTooltip('Edit pronunciation for read'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('pronunciation-word'))).controller!.text, 'read');
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('pronunciation-say'))).controller!.text, 'red');
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-say')), 'reed');
+      await tester.tap(find.text('Save pronunciation'));
+      await tester.pumpAndSettle();
+      expect(controller.pronunciations, {'read': 'reed'});
+
+      // Removing brings the empty state back.
+      await tester.tap(find.byTooltip('Remove pronunciation for read'));
+      await tester.pumpAndSettle();
+      expect(controller.pronunciations, isEmpty);
+      expect(find.textContaining('No words yet.'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 800));
       controller.dispose();

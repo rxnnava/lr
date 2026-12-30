@@ -2,6 +2,8 @@
 /// engines. Everything here is pure Dart so it can be unit tested.
 library;
 
+import 'pronunciation.dart';
+
 /// One spoken word inside a paragraph (UTF-16 code-unit offsets).
 class WordSpan {
   /// Index of the first character of the word.
@@ -233,16 +235,22 @@ class WordTimeline {
   /// Builds a timeline from service timings, aligning each spoken word with the
   /// words of [text]. Returns null when the timings cannot be aligned reliably,
   /// so the caller can fall back to [estimate].
-  static WordTimeline? fromTimings(String text, List<WordTiming> timings) {
+  static WordTimeline? fromTimings(
+    String text,
+    List<WordTiming> timings, {
+    Map<String, String> pronunciations = const {},
+  }) {
     final spans = wordSpans(text);
     if (spans.isEmpty || timings.isEmpty) return null;
-    // Split every timing into its spoken word parts ("twenty-one" -> 2 parts).
+    // Split every timing into its spoken word parts ("twenty-one" -> 2 parts,
+    // "don't" -> 1 part, "don" + "t" from a split timing stays two parts).
     final partNorm = <String>[];
     final partStart = <int>[];
     final partEnd = <int>[];
+    final wordPattern = RegExp(r"[A-Za-z0-9\u00C0-\u024F]+");
     for (final t in timings) {
       final raw = t.text.trim();
-      final parts = raw.isEmpty ? const <String>[] : RegExp(r"[A-Za-z0-9\u00C0-\u024F]+").allMatches(raw).map((m) => normalizeWord(m.group(0)!)).where((s) => s.isNotEmpty).toList();
+      final parts = raw.isEmpty ? const <String>[] : wordPattern.allMatches(raw).map((m) => normalizeWord(m.group(0)!)).where((s) => s.isNotEmpty).toList();
       if (parts.isEmpty) continue;
       final dur = t.endMs - t.startMs;
       for (var i = 0; i < parts.length; i++) {
@@ -252,30 +260,50 @@ class WordTimeline {
       }
     }
     if (partNorm.isEmpty) return null;
-    final matched = List<int>.filled(spans.length, -1); // index into parts
+    final pron = normalizePronunciations(pronunciations);
+    // Each matched display word records the first and last timing part it
+    // covers: -1 means no timing matched it.
+    final matchFrom = List<int>.filled(spans.length, -1);
+    final matchTo = List<int>.filled(spans.length, -1);
     var hits = 0;
     var p = 0;
+    const lookahead = 12;
+    const maxParts = 5;
     for (var s = 0; s < spans.length; s++) {
-      final norm = normalizeWord(text.substring(spans[s].start, spans[s].end));
-      // Look for this paragraph word in the next few timing parts.
-      var found = -1;
-      for (var k = p; k < partNorm.length && k < p + 4; k++) {
-        final cand = partNorm[k];
-        if (cand == norm) {
-          found = k;
-          break;
-        }
-        // "42" spoken as "forty two": parts start with the number's spelling and
-        // there is no exact match; treat a digit-only paragraph word as spoken
-        // by the next timing part so it highlights with it.
-        if (_digitsPattern.hasMatch(norm) && k == p) {
-          found = k;
-          break;
+      final displayWord = text.substring(spans[s].start, spans[s].end);
+      final key = normalizeWord(displayWord);
+      final replacement = pron[key];
+      // A respelled word has to match the respelling the voice was given;
+      // otherwise it matches itself, exactly as written.
+      final target = replacement != null ? normalizeWord(replacement) : key;
+      if (target.isEmpty) continue;
+      var foundFrom = -1;
+      var foundTo = -1;
+      final limit = partNorm.length < p + lookahead ? partNorm.length : p + lookahead;
+      for (var k = p; k < limit && foundFrom < 0; k++) {
+        var joined = '';
+        for (var m = k; m < partNorm.length && m < k + maxParts; m++) {
+          joined += partNorm[m];
+          if (joined == target) {
+            foundFrom = k;
+            foundTo = m;
+            break;
+          }
+          // A longer concatenation cannot become a prefix of the target.
+          if (joined.length >= target.length) break;
         }
       }
-      if (found >= 0) {
-        matched[s] = found;
-        p = found + 1;
+      // "42" is spoken as "forty two": timing parts never spell the digits, so
+      // a number takes the next timing part and any extra spoken parts are
+      // skipped when the following written word is matched.
+      if (foundFrom < 0 && replacement == null && _numberPattern.hasMatch(key) && p < partNorm.length) {
+        foundFrom = p;
+        foundTo = p;
+      }
+      if (foundFrom >= 0) {
+        matchFrom[s] = foundFrom;
+        matchTo[s] = foundTo;
+        p = foundTo + 1;
         hits++;
       }
     }
@@ -286,9 +314,9 @@ class WordTimeline {
     var lastStart = 0;
     var pendingStart = -1;
     for (var s = 0; s < spans.length; s++) {
-      final m = matched[s];
-      if (m >= 0) {
-        var st = partStart[m];
+      final from = matchFrom[s];
+      if (from >= 0) {
+        var st = partStart[from];
         if (st < lastStart) st = lastStart;
         // Unmatched words just before this one highlight together with it.
         if (pendingStart >= 0 && st < pendingStart) st = pendingStart;
@@ -296,16 +324,18 @@ class WordTimeline {
         pendingStart = -1;
         cuts.add(spans[s].cutEnd);
         starts.add(st);
-        ends.add(partEnd[m] < st ? st : partEnd[m]);
+        final e = partEnd[matchTo[s]];
+        ends.add(e < st ? st : e);
       } else {
         // Highlight this word together with the next matched word (or now, if
         // it is the tail of the paragraph).
-        final next = _nextMatched(matched, s);
+        final next = _nextMatchedWord(matchFrom, s);
         if (next >= 0) {
           if (pendingStart < 0) pendingStart = lastStart;
+          final nextStart = partStart[matchFrom[next]];
           cuts.add(spans[s].cutEnd);
-          starts.add(partStart[next] < pendingStart ? pendingStart : partStart[next]);
-          ends.add(partEnd[next]);
+          starts.add(nextStart < pendingStart ? pendingStart : nextStart);
+          ends.add(partEnd[matchTo[next]]);
         } else {
           cuts.add(spans[s].cutEnd);
           starts.add(lastStart);
@@ -320,9 +350,10 @@ class WordTimeline {
     return WordTimeline(cutChars: cuts, startMs: starts, endMs: ends, measured: true);
   }
 
-  static int _nextMatched(List<int> matched, int from) {
-    for (var i = from + 1; i < matched.length; i++) {
-      if (matched[i] >= 0) return matched[i];
+  /// Index of the next written word after [from] that matched a timing, or -1.
+  static int _nextMatchedWord(List<int> matchFrom, int from) {
+    for (var i = from + 1; i < matchFrom.length; i++) {
+      if (matchFrom[i] >= 0) return i;
     }
     return -1;
   }
@@ -333,19 +364,30 @@ class WordTimeline {
   /// the trailing punctuation, the previous word stays lit through the pause
   /// and the next one lights up as it is actually spoken. The caller anchors
   /// these times to the player's audio clock, so the estimate never drifts.
-  static WordTimeline estimate(String text, int durationMs) {
+  static WordTimeline estimate(
+    String text,
+    int durationMs, {
+    Map<String, String> pronunciations = const {},
+  }) {
     final spans = wordSpans(text);
     // Without a real clip duration the estimate would be meaningless, so the
     // reader shows no partial progress until the duration is known.
     if (spans.isEmpty || durationMs < 250) return empty;
+    final pron = normalizePronunciations(pronunciations);
     final weights = <double>[];
     for (var i = 0; i < spans.length; i++) {
       final s = spans[i];
       final word = text.substring(s.start, s.end);
+      final replacement = pron[normalizeWord(word)];
       // Base: roughly one unit per sound. Longer words take proportionally
       // longer, which is the dominant factor in natural speech rhythm.
       var w = 1.6 + word.length * 0.95;
-      if (_numberPattern.hasMatch(word) && word.length > 2) {
+      if (replacement != null) {
+        // A respelled word takes as long as the respelling the voice speaks.
+        final spokenNorm = normalizeWord(replacement);
+        final spokenParts = replacement.split(RegExp(r'\s+')).where((p) => normalizeWord(p).isNotEmpty).length;
+        w = 1.6 + spokenNorm.length * 0.95 + (spokenParts > 1 ? (spokenParts - 1) * 1.3 : 0.0);
+      } else if (_numberPattern.hasMatch(word) && word.length > 2) {
         w += word.length * 0.9; // "1984", "250" and "3.14" are spoken in full
       } else if (_acronymPattern.hasMatch(word)) {
         w += word.length * 0.6; // "FBI" is spelled out letter by letter

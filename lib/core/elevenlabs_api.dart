@@ -4,6 +4,15 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'word_timing.dart';
+
+/// Audio plus the word timings parsed from ElevenLabs character alignment.
+class ElevenSpeech {
+  final Uint8List audio;
+  final List<WordTiming> words;
+  const ElevenSpeech(this.audio, [this.words = const []]);
+}
+
 class ElevenVoice {
   final String id;
   final String name;
@@ -100,21 +109,48 @@ class ElevenLabsApi {
     String modelId = 'eleven_multilingual_v2',
     double speed = 1.0,
     Duration timeout = const Duration(seconds: 90),
+    http.Client? client,
+  }) async {
+    final speech = await synthesizeWithTimings(
+      apiKey: apiKey,
+      voiceId: voiceId,
+      text: text,
+      modelId: modelId,
+      speed: speed,
+      timeout: timeout,
+      client: client,
+    );
+    return speech.audio;
+  }
+
+  /// Synthesizes through /with-timestamps so the audio comes back together
+  /// with character-level timing. [wordsFromAlignment] turns those character
+  /// times into word timings for measured highlight sync; if an account or
+  /// proxy returns plain audio the clip still plays, with estimated timing.
+  static Future<ElevenSpeech> synthesizeWithTimings({
+    required String apiKey,
+    required String voiceId,
+    required String text,
+    String modelId = 'eleven_multilingual_v2',
+    double speed = 1.0,
+    Duration timeout = const Duration(seconds: 90),
+    http.Client? client,
   }) async {
     final key = apiKey.trim();
     final clean = text.trim();
     if (key.isEmpty) throw const ElevenLabsException('Add your ElevenLabs API key in Settings first.');
     if (voiceId.isEmpty) throw const ElevenLabsException('Choose an ElevenLabs voice first.');
     if (clean.isEmpty) throw const ElevenLabsException('There is no text to read.');
-    final client = http.Client();
+    final c = client ?? http.Client();
+    final own = client == null;
     try {
-      final r = await client
+      final r = await c
           .post(
-            Uri.parse('$apiBase/v1/text-to-speech/${Uri.encodeComponent(voiceId)}?output_format=mp3_44100_128'),
+            Uri.parse('$apiBase/v1/text-to-speech/${Uri.encodeComponent(voiceId)}/with-timestamps?output_format=mp3_44100_128'),
             headers: {
               'xi-api-key': key,
               'Content-Type': 'application/json',
-              'Accept': 'audio/mpeg',
+              'Accept': 'application/json',
             },
             body: jsonEncode({
               'text': clean,
@@ -132,8 +168,25 @@ class ElevenLabsApi {
       if (r.statusCode != 200) throw ElevenLabsException(_errorFrom(r));
       if (r.bodyBytes.isEmpty) throw const ElevenLabsException('ElevenLabs returned no audio.');
       final ct = r.headers['content-type'] ?? '';
-      if (ct.contains('application/json')) throw ElevenLabsException(_errorFrom(r));
-      return r.bodyBytes;
+      if (ct.contains('audio/')) return ElevenSpeech(r.bodyBytes);
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(r.body);
+      } catch (_) {
+        throw const ElevenLabsException('ElevenLabs returned an unexpected response.');
+      }
+      if (decoded is! Map) throw ElevenLabsException(_errorFrom(r));
+      final b64 = decoded['audio_base64']?.toString() ?? '';
+      if (b64.isEmpty) throw const ElevenLabsException('ElevenLabs returned no audio.');
+      Uint8List audio;
+      try {
+        audio = base64Decode(b64);
+      } catch (_) {
+        throw const ElevenLabsException('ElevenLabs returned audio in an unexpected format.');
+      }
+      if (audio.isEmpty) throw const ElevenLabsException('ElevenLabs returned no audio.');
+      final words = wordsFromAlignment(decoded['alignment'] ?? decoded['normalized_alignment']);
+      return ElevenSpeech(audio, words);
     } on ElevenLabsException {
       rethrow;
     } on TimeoutException {
@@ -143,8 +196,60 @@ class ElevenLabsApi {
     } catch (e) {
       throw ElevenLabsException('ElevenLabs failed: $e');
     } finally {
-      client.close();
+      if (own) c.close();
     }
+  }
+
+  /// Converts ElevenLabs character alignment (characters plus start/end times
+  /// in seconds) into whole-word timings in milliseconds. Words are separated
+  /// by whitespace; punctuation stays attached to its word.
+  static List<WordTiming> wordsFromAlignment(dynamic alignment) {
+    if (alignment is! Map) return const [];
+    final rawChars = alignment['characters'];
+    final rawStarts = alignment['character_start_times_seconds'];
+    final rawEnds = alignment['character_end_times_seconds'];
+    if (rawChars is! List || rawStarts is! List || rawEnds is! List) return const [];
+    final n = rawChars.length;
+    final out = <WordTiming>[];
+    var word = StringBuffer();
+    var startSec = 0.0;
+    var endSec = 0.0;
+
+    void flush() {
+      final text = word.toString().trim();
+      if (text.isNotEmpty) {
+        final startMs = (startSec * 1000).round();
+        var endMs = (endSec * 1000).round();
+        if (startMs >= 0) {
+          if (endMs < startMs) endMs = startMs;
+          out.add(WordTiming(startMs: startMs, endMs: endMs, text: text));
+        }
+      }
+      word = StringBuffer();
+    }
+
+    for (var i = 0; i < n; i++) {
+      if (i >= rawStarts.length || i >= rawEnds.length) break;
+      final chunk = rawChars[i]?.toString() ?? '';
+      final s = rawStarts[i];
+      final e = rawEnds[i];
+      if (chunk.isEmpty || s is! num || e is! num) continue;
+      final st = s.toDouble();
+      final en = e.toDouble();
+      final chars = chunk.runes.toList();
+      for (final rune in chars) {
+        final ch = String.fromCharCode(rune);
+        if (ch.trim().isEmpty) {
+          flush();
+        } else {
+          if (word.isEmpty) startSec = st;
+          word.write(ch);
+          endSec = en;
+        }
+      }
+    }
+    flush();
+    return out;
   }
 
   static String _errorFrom(http.Response r) {

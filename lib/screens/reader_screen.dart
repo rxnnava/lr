@@ -8,6 +8,7 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import '../core/app_controller.dart';
 import '../core/atsu_api.dart';
 import '../core/playback.dart';
+import '../core/pronunciation.dart';
 import '../core/scope.dart';
 import '../core/word_timing.dart';
 import '../models.dart';
@@ -137,13 +138,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   /// Double-tap on a paragraph: start reading aloud from the word that was
-  /// tapped. Everything before that word stays unread.
-  void _speakFromTap(BuildContext itemContext, AppController app, PlaybackController playback, Book book, int index, String paragraph) {
+  /// tapped. Everything before that word stays unread. When the paragraph is
+  /// already loaded in the player's playlist (cloud voice, same book) only the
+  /// player is seeked to the word, so playback carries on without reloading;
+  /// otherwise a fresh clip starts from the word.
+  Future<void> _speakFromTap(BuildContext itemContext, AppController app, PlaybackController playback, Book book, int index, String paragraph) async {
     final tapped = _doubleTapIndex;
     _doubleTapIndex = -1;
     if (tapped != index) return;
     final start = wordStartAtChar(paragraph, _charAtDoubleTap(itemContext, paragraph));
-    playback.startAt(app, book, index, onBookEnd: _handleBookEnd, startChar: start);
+    final handled = await playback.seekToChar(app, book, index, startChar: start, onBookEnd: _handleBookEnd);
+    if (!handled) await playback.startAt(app, book, index, onBookEnd: _handleBookEnd, startChar: start);
   }
 
   void _jumpToParagraph(int index) {
@@ -269,6 +274,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
           ),
         );
       },
+    );
+  }
+
+  void _openPronunciation() {
+    final app = _app;
+    if (app == null) return;
+    final palette = ReaderPalettes.resolve(app.readerTheme, Theme.of(context).brightness, customAccent: app.accentColorValue);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: palette.bg,
+      builder: (_) => _PronunciationSheet(app: app, palette: palette),
     );
   }
 
@@ -507,6 +525,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
             palette: palette,
             active: book.inLibrary,
             onTap: () => _toggleLibrary(book),
+          ),
+          _ReaderIconButton(
+            icon: Icons.spellcheck_rounded,
+            tooltip: 'Pronunciation guide',
+            palette: palette,
+            active: app.pronunciations.isNotEmpty,
+            onTap: _openPronunciation,
           ),
           _ReaderIconButton(
             icon: Icons.text_fields_rounded,
@@ -950,6 +975,215 @@ class _RoundButton extends StatelessWidget {
             border: Border.all(color: palette.muted.withValues(alpha: 0.20)),
           ),
           child: Icon(icon, size: size * 0.52, color: enabled ? palette.text : palette.muted.withValues(alpha: 0.4)),
+        ),
+      ),
+    );
+  }
+}
+
+/// Flat sheet for editing the pronunciation guide: each entry maps a written
+/// word to the respelling sent to the voice. Highlighting and progress always
+/// stay on the written text.
+class _PronunciationSheet extends StatefulWidget {
+  final AppController app;
+  final ReaderPalette palette;
+  const _PronunciationSheet({required this.app, required this.palette});
+
+  @override
+  State<_PronunciationSheet> createState() => _PronunciationSheetState();
+}
+
+class _PronunciationSheetState extends State<_PronunciationSheet> {
+  final TextEditingController _word = TextEditingController();
+  final TextEditingController _say = TextEditingController();
+  String? _error;
+
+  AppController get app => widget.app;
+  ReaderPalette get palette => widget.palette;
+
+  @override
+  void dispose() {
+    _word.dispose();
+    _say.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final word = _word.text.trim();
+    final say = _say.text.trim();
+    if (!isValidPronunciationWord(word)) {
+      setState(() => _error = 'Type one word, like read or GIF.');
+      return;
+    }
+    if (!isValidRespelling(say)) {
+      setState(() => _error = 'Type how it should sound, like red or jif.');
+      return;
+    }
+    if (!app.setPronunciation(word, say)) {
+      setState(() => _error = 'That word or respelling cannot be used.');
+      return;
+    }
+    _word.clear();
+    _say.clear();
+    setState(() => _error = null);
+    FocusScope.of(context).unfocus();
+  }
+
+  void _edit(String word, String say) {
+    _word.text = word;
+    _say.text = say;
+    setState(() => _error = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = palette;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.8,
+        child: AnimatedBuilder(
+          animation: app,
+          builder: (context, _) {
+            final entries = app.pronunciations.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text('Pronunciation guide', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: p.text, letterSpacing: -0.4)),
+                      ),
+                      if (entries.isNotEmpty)
+                        TextButton(
+                          onPressed: app.clearPronunciations,
+                          child: Text('Clear all', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.accent)),
+                        ),
+                      IconButton(tooltip: 'Close', onPressed: () => Navigator.of(context).pop(), icon: Icon(Icons.close_rounded, color: p.text)),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(
+                    'Choose how a word is said. Write the word, then how it should sound: read -> red, either -> EYE-ther, GIF -> jif. It applies to new speech, and the text on the page stays exactly as written.',
+                    style: TextStyle(fontSize: 12.5, height: 1.4, color: p.muted),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const ValueKey('pronunciation-word'),
+                          controller: _word,
+                          textInputAction: TextInputAction.next,
+                          onSubmitted: (_) => _save(),
+                          style: TextStyle(color: p.text, fontSize: 14),
+                          decoration: InputDecoration(
+                            labelText: 'Word',
+                            hintText: 'read',
+                            labelStyle: TextStyle(color: p.muted),
+                            hintStyle: TextStyle(color: p.muted.withValues(alpha: 0.6)),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          key: const ValueKey('pronunciation-say'),
+                          controller: _say,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => _save(),
+                          style: TextStyle(color: p.text, fontSize: 14),
+                          decoration: InputDecoration(
+                            labelText: 'Say it as',
+                            hintText: 'red',
+                            labelStyle: TextStyle(color: p.muted),
+                            hintStyle: TextStyle(color: p.muted.withValues(alpha: 0.6)),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                    child: Text(_error!, style: const TextStyle(fontSize: 12, color: Color(0xFFE0606B), fontWeight: FontWeight.w600)),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: SoftButton(label: 'Save pronunciation', icon: Icons.check_rounded, onPressed: _save),
+                  ),
+                ),
+                Divider(height: 1, color: p.muted.withValues(alpha: 0.18)),
+                Expanded(
+                  child: entries.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
+                              'No words yet. Add one above and the voice will say it your way.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13.5, height: 1.45, color: p.muted),
+                            ),
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+                          itemCount: entries.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (context, i) {
+                            final e = entries[i];
+                            return Container(
+                              padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+                              decoration: BoxDecoration(
+                                color: p.text.withValues(alpha: p.dark ? 0.06 : 0.04),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: p.muted.withValues(alpha: 0.2)),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text.rich(
+                                      TextSpan(children: [
+                                        TextSpan(text: e.key, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: p.text)),
+                                        TextSpan(text: '  ->  ', style: TextStyle(fontSize: 13, color: p.muted)),
+                                        TextSpan(text: e.value, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: p.accent)),
+                                      ]),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Edit pronunciation for ${e.key}',
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(Icons.edit_rounded, size: 19, color: p.muted),
+                                    onPressed: () => _edit(e.key, e.value),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Remove pronunciation for ${e.key}',
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(Icons.delete_outline_rounded, size: 20, color: p.muted),
+                                    onPressed: () => app.removePronunciation(e.key),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );

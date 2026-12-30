@@ -84,6 +84,9 @@ class PlaybackController extends ChangeNotifier {
   int _queueStart = -1;
   int _queueLength = 0;
   bool _queueReady = false;
+  /// Character offset in its paragraph where slot 0's clip begins; non-zero
+  /// only when the loaded run started mid-paragraph (after a double-tap).
+  int _queueFirstBase = 0;
   bool _queueBusy = false;
   bool _queueDirty = false;
   final List<_Clip> _queueClips = [];
@@ -383,13 +386,19 @@ class PlaybackController extends ChangeNotifier {
     final paragraph = book.paragraphs[idx];
     final base = wordStartAtChar(paragraph, startChar.clamp(0, paragraph.length));
     final clip = slot >= 0 && slot < _queueClips.length ? _queueClips[slot] : null;
-    final timeline = _timelineForText(paragraph, clip, _runPronunciations, fallbackDurationMs: player?.duration?.inMilliseconds ?? 0);
+    // A run that began mid-paragraph holds only that paragraph's suffix in
+    // slot 0, so its timeline covers the suffix, not the whole paragraph.
+    final clipBase = slot == 0 ? _queueFirstBase.clamp(0, paragraph.length) : 0;
+    if (base < clipBase) return false;
+    final clipText = clipBase > 0 ? paragraph.substring(clipBase) : paragraph;
+    final timeline = _timelineForText(clipText, clip, _runPronunciations, fallbackDurationMs: player?.duration?.inMilliseconds ?? 0);
     // Start of the tapped word inside the clip: the time its highlight begins.
+    final rel = base - clipBase;
     var ms = 0;
-    if (base > 0) {
+    if (rel > 0) {
       var found = false;
       for (var i = 0; i < timeline.wordCount; i++) {
-        if (timeline.cutChars[i] > base) {
+        if (timeline.cutChars[i] > rel) {
           ms = timeline.startMs[i];
           found = true;
           break;
@@ -404,8 +413,8 @@ class PlaybackController extends ChangeNotifier {
     _index = idx;
     _currentLength = paragraph.length;
     _currentText = paragraph;
-    _baseChar = 0;
-    _setSpeakText(paragraph, _runPronunciations);
+    _baseChar = clipBase;
+    _setSpeakText(clipText, _runPronunciations);
     _timeline = timeline;
     _timelineMeasured = timeline.measured;
     _spokenChars = base;
@@ -543,6 +552,7 @@ class PlaybackController extends ChangeNotifier {
     _queueLength = 0;
     _queueReady = false;
     _queueDirty = false;
+    _queueFirstBase = 0;
     _queueClips.clear();
   }
 
@@ -679,6 +689,7 @@ class PlaybackController extends ChangeNotifier {
       if (gen != _generation || _pausedDuringSwap()) return;
       _queueStart = idx;
       _queueLength = files.length;
+      _queueFirstBase = baseChar.clamp(0, paragraph.length);
       _queueVoice = _voiceKey(app);
       _queueReady = true;
       _transport('load:${files.length}');
@@ -1112,7 +1123,9 @@ class PlaybackController extends ChangeNotifier {
       case 'supertonic':
         return _Synth(await SupertonicTts.synthesize(text: spoken, voice: app.supertonicVoice));
       case 'neutts':
-        final result = await NeuttsTts.synthesize(text: spoken, voice: app.neuttsVoice);
+        // A clone carries its own sample and transcript; the Space uploads
+        // the sample before speaking with it. Built-in voices pass null.
+        final result = await NeuttsTts.synthesize(text: spoken, voice: app.neuttsVoice, clone: app.activeNeuttsClone);
         return _Synth(result.audio, result.words);
       case 'chatterbox':
         return _Synth(await ChatterboxTts.synthesize(text: spoken, token: app.hfToken.trim().isEmpty ? null : app.hfToken.trim()));

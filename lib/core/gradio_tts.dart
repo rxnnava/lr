@@ -147,6 +147,72 @@ class GradioSpace {
     }
   }
 
+  /// Uploads [bytes] to a Gradio Space and returns the server file path that
+  /// a FileData input can reference (for example a cloned voice sample).
+  /// Gradio's upload route takes one or more `files` parts and answers with a
+  /// JSON list of stored paths.
+  static Future<String> uploadFile({
+    required String baseUrl,
+    required Uint8List bytes,
+    required String filename,
+    required String label,
+    String? token,
+    Duration timeout = const Duration(seconds: 60),
+    http.Client? client,
+  }) async {
+    final c = client ?? http.Client();
+    final own = client == null;
+    final tok = (token != null && token.trim().isNotEmpty) ? token.trim() : null;
+    try {
+      final request = http.MultipartRequest('POST', Uri.parse('$baseUrl/gradio_api/upload'));
+      request.headers['Accept'] = 'application/json';
+      if (tok != null) request.headers['Authorization'] = 'Bearer $tok';
+      request.files.add(http.MultipartFile.fromBytes('files', bytes, filename: filename));
+      final streamed = await c.send(request).timeout(timeout);
+      final response = await http.Response.fromStream(streamed).timeout(timeout);
+      if (response.statusCode != 200) {
+        throw GradioTtsException(_friendlyStatus(label, response.statusCode, hasToken: tok != null));
+      }
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(response.body);
+      } catch (_) {
+        throw GradioTtsException('$label did not accept the voice sample (unexpected upload response).');
+      }
+      final path = _uploadedPath(decoded);
+      if (path == null) {
+        throw GradioTtsException('$label did not accept the voice sample. Try again in a moment.');
+      }
+      return path;
+    } on GradioTtsException {
+      rethrow;
+    } on TimeoutException {
+      throw GradioTtsException('$label took too long to receive the voice sample. Check your connection and try again.');
+    } on http.ClientException catch (e) {
+      throw GradioTtsException('Could not reach $label (${e.message}). Check your connection and try again.');
+    } catch (e) {
+      throw GradioTtsException('$label could not upload the voice sample: $e');
+    } finally {
+      if (own) c.close();
+    }
+  }
+
+  static String? _uploadedPath(dynamic decoded) {
+    if (decoded is String && decoded.trim().isNotEmpty) return decoded.trim();
+    if (decoded is List) {
+      for (final item in decoded) {
+        final p = _uploadedPath(item);
+        if (p != null) return p;
+      }
+    } else if (decoded is Map) {
+      for (final key in const ['path', 'name', 'file']) {
+        final v = decoded[key];
+        if (v is String && v.trim().isNotEmpty) return v.trim();
+      }
+    }
+    return null;
+  }
+
   static String _errorText(String payload) {
     if (payload.isEmpty || payload == 'null') return '';
     try {
@@ -171,6 +237,13 @@ class GradioSpace {
         return '$label is out of GPU quota for now, even with your Hugging Face token. Try again later, or choose an on-device, Edge or CPU voice.';
       }
       return '$label is out of free server quota right now. Try again shortly or choose another voice.';
+    }
+    // The Space explains voice-sample and transcript problems in plain
+    // language ("The voice sample is 24 seconds long...", "This looks like
+    // German, but the language is English..."); pass those through instead of
+    // wrapping them as a synthesis failure.
+    if (low.contains('voice sample') || low.contains('transcript') || low.startsWith('this looks like ')) {
+      return msg.length > 260 ? '${msg.substring(0, 260)}…' : msg;
     }
     final short = msg.length > 220 ? '${msg.substring(0, 220)}…' : msg;
     return '$label could not synthesize that passage: $short';

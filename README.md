@@ -23,10 +23,11 @@ repository by GitHub Actions (or on any Mac with Xcode).
 
 Every surface in the app - the tab bar and its selector pill, cards and panels,
 chips, tags, the segmented control and every button - is a clear, unfrosted
-Liquid Glass lens: it magnifies and refracts the backdrop through
-`shaders/liquid_glass.frag`, with only a faint tint and a hairline rim on
-top. Nothing paints a gloss, specular highlight, diagonal sheen or inner shade
-over the glass.
+Liquid Glass lens: it gently magnifies and refracts the backdrop through
+`shaders/liquid_glass.frag`, with the bend and the rim band spread evenly
+around every edge and only a faint tint and a hairline rim on top. Nothing
+paints a gloss, specular highlight, diagonal sheen or inner shade over the
+glass.
 
 - **The bottom bar** is a floating glass capsule with the sections Athena
   already had (Home, Library, Web, Atsu, Settings; each one can be hidden or
@@ -37,20 +38,22 @@ over the glass.
   content. The selected tab sits on a soft pill tinted with the accent colour,
   and its icon and label are drawn in the accent colour; the other tabs stay
   dimmed white in dark mode (dimmed dark ink in light mode).
-- **While moving**, the pill becomes a completely clear drop of liquid glass:
-  no fill, no tint and no frost, just a hairline edge. It swells, stretches
-  along the bar and thins out as the drag speeds up. It sits on top of the
-  icons and labels, so its own lens magnifies and bends whatever passes under
-  it, with chromatic dispersion and a full rainbow band around the rim
-  (`rainbow` on `LiquidGlass`, zero on every other surface). The tab
-  under the drop is highlighted in the accent colour live as it crosses each
-  slot. On release the drop springs to the nearest slot with a gentle
-  overshoot and hands back to the resting tinted pill.
+- **While moving**, the pill becomes a clear drop of liquid glass: no fill, no
+  tint and no frost, just a hairline edge. It swells slightly, stretches along
+  the bar and settles back on release. It sits on top of the icons and labels,
+  so its lens magnifies and bends whatever passes under it. The lens is
+  deliberately gentle: a slight magnification (about 7 percent) and a soft
+  bend that fades out towards the middle of the pill, and the rim runs evenly
+  all the way round, not just along the bottom edge. Only a faint hairline
+  fringe of colour follows the edge, so the pill never turns into a rainbow
+  band. The tab under the drop is highlighted in the accent colour live as it
+  crosses each slot. On release the drop springs to the nearest slot with a
+  gentle overshoot and hands back to the resting tinted pill.
 - **The bar is drawn in Flutter on every platform**, so the moving drop can
-  really refract the tabs and split its rim into colour. The earlier UIKit
+  really refract the tabs beneath it and carry its even rim. The earlier UIKit
   `UIGlassEffect` bar is still compiled into `ios/Runner/AppDelegate.swift` but is
   no longer used for the tab bar, because Apple's material cannot bend the
-  icons underneath or produce the rainbow dispersion.
+  icons underneath or shape the rim the way the shader does.
 - **Liquid Glass off** (Settings > Customisation): every surface becomes a
   flat solid fill and no backdrop filter is drawn.
 
@@ -61,7 +64,19 @@ over the glass.
   Jonas and Lena (German), Javier and Valeria (Spanish), Camille, Louis and
   Elise (French), Giulia and Luca (Italian), Haruka and Ren (Japanese), Minji
   and Junho (Korean), Rafael and Sofia (Portuguese), and Wei, Lin and Jun
-  (Chinese). It runs on a public Hugging Face CPU Space and needs no key.
+  (Chinese). The Space only ships two built-in English voices, Arthur and
+  Nora; the other 18 each speak another language. It runs on a public Hugging
+  Face CPU Space and needs no key.
+- **Clone a voice for NeuTTS Mini 1** (voice picker > Clone a voice): record
+  5 to 8 seconds of one person speaking clearly (20 seconds at most) or import
+  a WAV, MP3 or M4A file, type exactly what the sample says and pick its
+  language. The sample is copied into Athena's own documents folder and the
+  cloned voice appears at the top of the NeuTTS list with a Cloned tag, ready
+  to speak any language the model knows. It can be deleted at any time. The
+  sample is sent to the free Space only when a paragraph is spoken with that
+  voice; because the Space deletes uploads after about an hour, Athena uploads
+  the stored sample again whenever it is needed. Only clone a voice you have
+  the right to use.
 - The other engines stay available: Edge (free), Kokoro, Kitten TTS 2,
   Supertonic 3, your own ElevenLabs voices (with your own key) and on-device
   system voices.
@@ -78,9 +93,10 @@ over the glass.
   changes a word, its timings are matched against the respelled word and the
   highlight still lands on the written word.
 - **Jump to any word**: double-tap (double-click) a word in the reader to
-  start playback at that word. When the paragraph is already loaded in the
-  current playlist the player seeks straight to that word's time; otherwise
-  the run is reloaded from that word.
+  start playback at that word, on any paragraph including ones scrolled into
+  view. When the paragraph is already loaded in the current playlist the
+  player seeks straight to that word's time, even when the run began
+  mid-paragraph; otherwise the run is reloaded from that word.
 - **Pronunciation guide**: the spellcheck button in the reader toolbar opens
   a sheet where any word can be given a respelling (for example read -> red,
   either -> EYE-ther, GIF -> jif). Entries are stored on the device and sent
@@ -145,6 +161,10 @@ flutter test
 
 ## Notes
 
+- Athena needs iOS 14 or newer: importing a voice sample uses a document
+  picker that requires it.
+- Athena needs iOS 14 or newer: importing a voice sample uses a document
+  picker that requires it.
 - The bundle identifier is `com.lumen.reader`. Existing installs keep their
   saved data when updated.
 - The app icon is the teal skull artwork set in

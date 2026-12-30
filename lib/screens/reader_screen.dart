@@ -38,7 +38,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   int _lastSavedParagraph = -1;
   Timer? _saveDebounce;
   int _doubleTapIndex = -1;
-  Offset _doubleTapGlobal = Offset.zero;
+  int _doubleTapChar = 0;
 
   @override
   void initState() {
@@ -129,11 +129,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
     return found;
   }
 
-  /// Characters into [paragraph] at the position of the last double-tap.
-  int _charAtDoubleTap(BuildContext itemContext, String paragraph) {
+  /// Characters into [paragraph] at [globalPosition]. [itemContext] has to be
+  /// the paragraph item's own context: ScrollablePositionedList hands the
+  /// list's context to itemBuilder, which would resolve to the first paragraph
+  /// on screen instead of the one that was tapped.
+  static int _charAtPoint(BuildContext itemContext, String paragraph, Offset globalPosition) {
     final render = _firstParagraph(itemContext.findRenderObject());
     if (render == null) return 0;
-    final pos = render.getPositionForOffset(render.globalToLocal(_doubleTapGlobal));
+    final pos = render.getPositionForOffset(render.globalToLocal(globalPosition));
     return pos.offset.clamp(0, paragraph.length);
   }
 
@@ -142,11 +145,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
   /// already loaded in the player's playlist (cloud voice, same book) only the
   /// player is seeked to the word, so playback carries on without reloading;
   /// otherwise a fresh clip starts from the word.
-  Future<void> _speakFromTap(BuildContext itemContext, AppController app, PlaybackController playback, Book book, int index, String paragraph) async {
+  Future<void> _speakFromTap(AppController app, PlaybackController playback, Book book, int index, String paragraph) async {
     final tapped = _doubleTapIndex;
+    final tappedChar = _doubleTapChar;
     _doubleTapIndex = -1;
+    _doubleTapChar = 0;
     if (tapped != index) return;
-    final start = wordStartAtChar(paragraph, _charAtDoubleTap(itemContext, paragraph));
+    final start = wordStartAtChar(paragraph, tappedChar.clamp(0, paragraph.length));
     final handled = await playback.seekToChar(app, book, index, startChar: start, onBookEnd: _handleBookEnd);
     if (!handled) await playback.startAt(app, book, index, onBookEnd: _handleBookEnd, startChar: start);
   }
@@ -430,39 +435,44 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                 decoration: TextDecoration.none,
                                 decorationColor: Colors.transparent,
                               );
-                              return GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                // A single tap never starts speech. It only marks
-                                // reading progress for books that are not being
-                                // read aloud, so it can live alongside the
-                                // double-tap gesture below.
-                                onTap: () {
-                                  if (playback.isActiveFor(book.id)) return;
-                                  app.updateProgress(book.id, index);
-                                  _lastSavedParagraph = index;
-                                },
-                                onDoubleTapDown: (details) {
-                                  _doubleTapIndex = index;
-                                  _doubleTapGlobal = details.globalPosition;
-                                },
-                                // Double-tap any word to start reading aloud from it.
-                                onDoubleTap: () => _speakFromTap(context, app, playback, book, index, paragraph),
-                                child: Padding(
-                                  padding: const EdgeInsets.only(bottom: 6),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                    child: AnimatedDefaultTextStyle(
-                                      duration: const Duration(milliseconds: 220),
-                                      curve: Curves.easeOut,
-                                      style: textStyle,
-                                      child: Text.rich(
-                                        span,
-                                        textAlign: app.justify ? TextAlign.justify : TextAlign.start,
+                              // Builder gives the item its own BuildContext inside
+                              // the list item, so the double-tap can be measured
+                              // against this paragraph's own rendered text.
+                              return Builder(builder: (itemContext) {
+                                return GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  // A single tap never starts speech. It only marks
+                                  // reading progress for books that are not being
+                                  // read aloud, so it can live alongside the
+                                  // double-tap gesture below.
+                                  onTap: () {
+                                    if (playback.isActiveFor(book.id)) return;
+                                    app.updateProgress(book.id, index);
+                                    _lastSavedParagraph = index;
+                                  },
+                                  onDoubleTapDown: (details) {
+                                    _doubleTapIndex = index;
+                                    _doubleTapChar = _charAtPoint(itemContext, paragraph, details.globalPosition);
+                                  },
+                                  // Double-tap any word to start reading aloud from it.
+                                  onDoubleTap: () => _speakFromTap(app, playback, book, index, paragraph),
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(bottom: 6),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                      child: AnimatedDefaultTextStyle(
+                                        duration: const Duration(milliseconds: 220),
+                                        curve: Curves.easeOut,
+                                        style: textStyle,
+                                        child: Text.rich(
+                                          span,
+                                          textAlign: app.justify ? TextAlign.justify : TextAlign.start,
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              );
+                                );
+                              });
                             },
                           ),
                   ),

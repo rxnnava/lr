@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 import '../models.dart';
+import 'neutts_clones.dart';
 import 'pronunciation.dart';
 
 const List<String> kAllTabs = ['home', 'library', 'web', 'atsu', 'settings'];
@@ -93,6 +97,10 @@ class AppController extends ChangeNotifier {
   String chatterboxVoiceName = 'Turbo';
   String neuttsVoice = 'arthur';
   String neuttsVoiceName = 'Arthur';
+  // Voices the user cloned for NeuTTS Mini 1 from their own recordings. The
+  // metadata and transcript live in prefs, each sample in the app documents
+  // folder (neutts_clones/<id>.<ext>).
+  List<NeuttsClone> neuttsClones = [];
   // Written word -> respelling sent to the voice (e.g. "read" -> "red").
   // Highlighting and progress always stay on the written text.
   Pronunciations pronunciations = {};
@@ -187,6 +195,35 @@ class AppController extends ChangeNotifier {
     chatterboxVoiceName = p.getString('lumen.v2.chatterboxVoiceName') ?? 'Turbo';
     neuttsVoice = p.getString('lumen.v2.neuttsVoice') ?? 'arthur';
     neuttsVoiceName = p.getString('lumen.v2.neuttsVoiceName') ?? 'Arthur';
+    neuttsClones = [];
+    try {
+      final rawClones = p.getString('lumen.v2.neuttsClones');
+      if (rawClones != null && rawClones.trim().isNotEmpty) {
+        final dir = await _neuttsCloneDir();
+        if (dir != null) {
+          for (final item in (jsonDecode(rawClones) as List)) {
+            final c = NeuttsClone.fromJson(item, dir.path);
+            // A clone whose sample file has gone is dropped from the list.
+            if (c != null && File(c.audioPath).existsSync() && !neuttsClones.any((x) => x.id == c.id)) {
+              neuttsClones.add(c);
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // A corrupt clone list should never prevent the app from opening.
+    }
+    if (neuttsVoice.startsWith(kNeuttsCloneIdPrefix)) {
+      final selected = neuttsClones.where((c) => c.id == neuttsVoice).toList();
+      if (selected.isEmpty) {
+        neuttsVoice = 'arthur';
+        neuttsVoiceName = 'Arthur';
+        _prefs?.setString('lumen.v2.neuttsVoice', neuttsVoice);
+        _prefs?.setString('lumen.v2.neuttsVoiceName', neuttsVoiceName);
+      } else {
+        neuttsVoiceName = selected.first.name;
+      }
+    }
     pronunciations = {};
     try {
       final rawPron = p.getString('lumen.v2.pronunciations');
@@ -490,6 +527,138 @@ class AppController extends ChangeNotifier {
     _prefs?.setString('lumen.v2.neuttsVoice', v.id);
     _prefs?.setString('lumen.v2.neuttsVoiceName', v.name);
     _prefs?.setString('lumen.v2.engine', engine);
+    notifyListeners();
+  }
+
+  /// The cloned NeuTTS voice selected right now, or null for a built-in one.
+  NeuttsClone? get activeNeuttsClone {
+    for (final c in neuttsClones) {
+      if (c.id == neuttsVoice) return c;
+    }
+    return null;
+  }
+
+  /// Why the last [addNeuttsClone] call was refused, in words for the sheet.
+  String? lastCloneError;
+
+  Future<Directory?> _neuttsCloneDir() async {
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory('${docs.path}${Platform.pathSeparator}neutts_clones');
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      return dir;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _saveNeuttsClones() {
+    _prefs?.setString('lumen.v2.neuttsClones', jsonEncode(neuttsClones.map((c) => c.toJson()).toList()));
+  }
+
+  /// Copies the sample at [sourcePath] into the app's clone folder, stores a
+  /// new NeuTTS clone and makes it the active voice. Returns null and sets
+  /// [lastCloneError] when the sample cannot be used: empty name or
+  /// transcript, unsupported format, empty or over-20-second audio, a file
+  /// over 20 MB, or no app documents folder on this device.
+  Future<NeuttsClone?> addNeuttsClone({
+    required String name,
+    required String transcript,
+    required String languageCode,
+    required String sourcePath,
+    int durationMs = 0,
+  }) async {
+    lastCloneError = null;
+    final cleanName = name.trim();
+    final cleanTranscript = transcript.trim();
+    final code = kNeuttsLanguageNames.containsKey(languageCode) ? languageCode : 'en';
+    if (cleanName.isEmpty) {
+      lastCloneError = 'Give the cloned voice a name.';
+      return null;
+    }
+    if (cleanTranscript.isEmpty) {
+      lastCloneError = 'Type exactly what is said in the voice sample.';
+      return null;
+    }
+    final source = File(sourcePath);
+    if (!source.existsSync()) {
+      lastCloneError = 'The voice sample could not be read.';
+      return null;
+    }
+    final normalized = sourcePath.replaceAll('\\', '/');
+    final dot = normalized.lastIndexOf('.');
+    final ext = dot < 0 ? '' : normalized.substring(dot + 1).toLowerCase();
+    if (!kNeuttsSampleExtensions.contains(ext)) {
+      lastCloneError = 'Use a WAV, MP3 or M4A file for the voice sample.';
+      return null;
+    }
+    final size = source.lengthSync();
+    if (size <= 0) {
+      lastCloneError = 'The voice sample is empty.';
+      return null;
+    }
+    if (size > kNeuttsSampleMaxBytes) {
+      lastCloneError = 'The voice sample is larger than 20 MB. Use 5 to 8 seconds of speech.';
+      return null;
+    }
+    if (durationMs > kNeuttsSampleMaxSeconds * 1000) {
+      lastCloneError =
+          'The voice sample is ${(durationMs / 1000).round()} seconds long. Use 5 to 8 seconds of speech (at most 20).';
+      return null;
+    }
+    final dir = await _neuttsCloneDir();
+    if (dir == null) {
+      lastCloneError = 'The app storage is not available on this device.';
+      return null;
+    }
+    final id = '$kNeuttsCloneIdPrefix${const Uuid().v4()}';
+    final target = File('${dir.path}${Platform.pathSeparator}$id.$ext');
+    try {
+      await source.copy(target.path);
+    } catch (_) {
+      lastCloneError = 'The voice sample could not be saved.';
+      return null;
+    }
+    final clone = NeuttsClone(
+      id: id,
+      name: cleanName,
+      languageCode: code,
+      transcript: cleanTranscript,
+      audioPath: target.path,
+      durationMs: durationMs < 0 ? 0 : durationMs,
+    );
+    neuttsClones.add(clone);
+    _saveNeuttsClones();
+    // A new clone becomes the active voice right away.
+    neuttsVoice = clone.id;
+    neuttsVoiceName = clone.name;
+    engine = 'neutts';
+    _prefs?.setString('lumen.v2.neuttsVoice', clone.id);
+    _prefs?.setString('lumen.v2.neuttsVoiceName', clone.name);
+    _prefs?.setString('lumen.v2.engine', engine);
+    notifyListeners();
+    return clone;
+  }
+
+  /// Removes a cloned NeuTTS voice and its stored sample. When it was the
+  /// active voice, the built-in Arthur voice takes over.
+  Future<void> removeNeuttsClone(String id) async {
+    final index = neuttsClones.indexWhere((c) => c.id == id);
+    if (index < 0) return;
+    final removed = neuttsClones.removeAt(index);
+    try {
+      final file = File(removed.audioPath);
+      if (file.existsSync()) file.deleteSync();
+    } catch (_) {
+      // The entry is gone even if the old sample file cannot be deleted.
+    }
+    _saveNeuttsClones();
+    if (neuttsVoice == id) {
+      neuttsVoice = 'arthur';
+      neuttsVoiceName = 'Arthur';
+      _prefs?.setString('lumen.v2.neuttsVoice', neuttsVoice);
+      _prefs?.setString('lumen.v2.neuttsVoiceName', neuttsVoiceName);
+    }
     notifyListeners();
   }
 

@@ -90,8 +90,10 @@ class LiquidGlass extends StatefulWidget {
   final double prism;
 
   /// How much the backdrop behind the glass is magnified, as a lens would.
-  /// 1.0 leaves it at actual size; 1.16 makes it 16% larger. Ignored on the
-  /// blur fallback used when shader filters are unavailable.
+  /// 1.0 leaves it at actual size; 1.04 makes it 4% larger. Kept small on
+  /// purpose (1.02-1.07): the glass should look like a calm clear slab, not a
+  /// strong magnifying glass. Ignored on the blur fallback used when shader
+  /// filters are unavailable.
   final double zoom;
 
   /// Backdrop colour saturation (the `saturate(180%)` of CSS glass): 1.0
@@ -104,10 +106,10 @@ class LiquidGlass extends StatefulWidget {
   /// perfectly straight outline.
   final double turbulence;
 
-  /// 0..1 strength of the spectral (rainbow) dispersion band around the
-  /// refracting rim. Zero keeps only the quiet green / purple prism, which
-  /// is the right look for surfaces at rest; a moving selector drop raises
-  /// it so white light visibly splits around the drop's edge.
+  /// 0..1 strength of the optional spectral hairline on the outline. Zero
+  /// (the default, and what every surface including the moving selector drop
+  /// uses) keeps only the quiet chromatic fringe and green / purple prism;
+  /// a small non-zero value adds a thin split-colour hairline, never a band.
   final double rainbow;
 
   const LiquidGlass({
@@ -419,7 +421,7 @@ class _GlassPanelState extends State<GlassPanel> {
     final inner = LiquidGlass(
       radius: innerR,
       blur: widget.blur,
-      zoom: 1.06,
+      zoom: 1.03,
       refract: (outerR * 0.85).clamp(6.0, 22.0).toDouble(),
       dispersion: 0.24,
       rim: 0.60,
@@ -567,7 +569,7 @@ class _GlassIconButtonState extends State<GlassIconButton> {
             child: LiquidGlass(
               radius: size / 2,
               blur: 0,
-              zoom: 1.12,
+              zoom: 1.05,
               refract: (size * 0.36).clamp(6.0, 14.0).toDouble(),
               dispersion: 0.26,
               rim: 0.55,
@@ -669,7 +671,7 @@ class GlassTag extends StatelessWidget {
     return LiquidGlass(
       radius: 8,
       blur: 0,
-      zoom: 1.06,
+      zoom: 1.02,
       refract: 5,
       dispersion: 0.22,
       rim: 0.50,
@@ -789,7 +791,7 @@ class _GlassChipState extends State<GlassChip> {
       body = LiquidGlass(
         radius: innerR,
         blur: 0,
-        zoom: 1.08,
+        zoom: 1.03,
         refract: (innerR + 3).clamp(6.0, 12.0).toDouble(),
         dispersion: 0.22,
         rim: 0.50,
@@ -905,7 +907,7 @@ class GlassSegmented<T> extends StatelessWidget {
       child: LiquidGlass(
         radius: 17,
         blur: 0,
-        zoom: 1.12,
+        zoom: 1.04,
         refract: 14,
         dispersion: 0.26,
         rim: 0.55,
@@ -1001,7 +1003,7 @@ class GradientButton extends StatelessWidget {
           child: LiquidGlass(
             radius: radius,
             blur: 0,
-            zoom: 1.10,
+            zoom: 1.04,
             refract: 11,
             dispersion: 0.24,
             rim: 0.58,
@@ -1092,7 +1094,7 @@ class _SoftButtonState extends State<SoftButton> {
             child: LiquidGlass(
               radius: radius,
               blur: 0,
-              zoom: 1.10,
+              zoom: 1.04,
               refract: 10,
               dispersion: 0.24,
               rim: 0.55,

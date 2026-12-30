@@ -4,34 +4,35 @@
 // Athena liquid glass backdrop filter.
 //
 // The slab is crystal clear by default (u_blur = 0): the backdrop behind the
-// glass is passed through unfrosted, magnified around the slab's centre like a
-// lens, and bent strongly towards the outline so whatever passes behind the
-// glass is dragged and squashed along the rim. The rim is split into colour:
-// red, green and blue sample different bend distances (a real chromatic fringe
-// on any edge passing behind the glass), and a prismatic glow runs along the
-// refracting band — green on the lit (top-left) edge, purple on the opposite
-// (bottom-right) edge — so the glass still reads as glass over a flat, dark
-// background. A fine white inner rim finishes the slab. A non-zero u_blur adds
-// a light golden-angle frost for surfaces that want one. Backdrop colours can
-// be saturated (u_saturate) so they bleed through the glass richly, and a
-// smooth value-noise turbulence perturbs the edge normal (u_turbulence) so the
-// refracting rim wobbles organically like hand-formed glass instead of bending
-// in perfectly straight lines.
+// glass is passed through unfrosted and magnified gently around the slab's
+// centre like a lens, while a refracting rim of even thickness follows the
+// whole outline and drags the image just outside it towards the edge. The rim
+// is split into colour: red, green and blue sample slightly different bend
+// distances (a real chromatic fringe on any edge passing behind the glass),
+// and a quiet prismatic glow runs along the refracting band - green on the lit
+// (top-left) edge, purple on the opposite (bottom-right) edge - so the glass
+// still reads as glass over a flat, dark background. A fine white inner rim
+// finishes the slab. A non-zero u_blur adds a light golden-angle frost for
+// surfaces that want one. Backdrop colours can be saturated (u_saturate) so
+// they bleed through the glass richly, and a smooth value-noise turbulence
+// gently wobbles the rim normal (u_turbulence) so the refracting band ripples
+// organically like hand-formed glass instead of bending in perfectly straight
+// lines.
 //
 // Uniform layout required by ImageFilter.shader:
 //   floats 0-1 : u_size       (vec2, set by the engine to the input size)
 //   float 2    : u_radius     corner radius, physical pixels
 //   float 3    : u_blur       backdrop blur sigma, physical pixels; 0 = clear
-//   float 4    : u_refract    refraction strength, physical pixels; the bend
-//                             acts over a band 2.6x this wide
+//   float 4    : u_refract    refraction strength, physical pixels; the rim
+//                             band is 2.6x this wide, capped at half the
+//                             slab's thickness
 //   float 5    : u_dispersion 0..1 chromatic split of the rim refraction
 //   float 6    : u_rim        strength of the white inner rim line
 //   float 7    : u_prism      strength of the green / purple prismatic glow
 //   float 8    : u_zoom       magnification of the backdrop (>= 1; 1 = none)
 //   float 9    : u_saturate   backdrop colour saturation (1 = unchanged, 1.8 = +80%)
 //   float 10   : u_turbulence 0..1 organic wobble of the refracting rim
-//   float 11   : u_rainbow    0..1 spectral (rainbow) dispersion band around
-//                             the rim; used while the selector drop is moving
+//   float 11   : u_rainbow    0..1 spectral hairline on the outline; 0 = off
 //   sampler 0  : u_texture_input (set by the engine to the backdrop)
 uniform vec2 u_size;
 uniform float u_radius;
@@ -100,7 +101,7 @@ float turbulence(vec2 p) {
 }
 
 // Backdrop colour at pixel position [p]. With u_blur at zero this is a single,
-// untouched sample — the glass is completely clear. Otherwise a small
+// untouched sample - the glass is completely clear. Otherwise a small
 // golden-angle spiral of taps adds a light frost.
 vec3 backdrop(vec2 p) {
   float sigma = u_blur;
@@ -137,21 +138,26 @@ void main() {
 
   float depth = max(-d, 0.0);
   float ref = max(u_refract, 1.0);
-  // Wide refracting rim: bend is 1 at the outline and eases to 0 at 2.6x ref.
-  float u = clamp(depth / (ref * 2.6), 0.0, 1.0);
+  // Refracting rim: one even band that follows the whole outline. Its width
+  // is capped at half the slab's thickness, so on thin slabs (pills, chips,
+  // buttons) the band fades out before the centre line instead of reaching
+  // across to the opposite edge, and every side of the outline bends its own
+  // rim the same way.
+  float band = min(ref * 2.6, 0.5 * min(halfSize.x, halfSize.y));
+  float u = clamp(depth / max(band, 1.0), 0.0, 1.0);
   float inv = 1.0 - u;
   float bend = inv * inv;
 
   // Organic rim turbulence: perturb the outward normal with smooth noise so
-  // the bend (and with it the refraction and prism tint) ripples slightly along
-  // the edge instead of following the geometric outline exactly. The wobble is
-  // strongest at the outline and fades out where the bend itself ends.
+  // the bend (and with it the refraction and prism tint) ripples gently along
+  // the edge. The wobble peaks at the outline and fades with the bend towards
+  // the inside of the band.
   float turbAmt = clamp(u_turbulence, 0.0, 1.0);
   if (turbAmt > 0.001) {
-    vec2 np = c * 0.055;
+    vec2 np = c * 0.03;
     float tx = turbulence(np + vec2(3.1, 7.7)) - 0.5;
     float ty = turbulence(np + vec2(11.3, 1.9)) - 0.5;
-    n = normalize(n + vec2(tx, ty) * (turbAmt * 1.6 * u));
+    n = normalize(n + vec2(tx, ty) * (turbAmt * 1.1 * inv));
   }
 
   // Magnification: the view through the slab is zoomed around its centre, so
@@ -159,10 +165,11 @@ void main() {
   float zoom = max(u_zoom, 1.0);
   vec2 base = halfSize + c / zoom;
 
-  // Rim refraction: samples the backdrop from further inside the slab, so the
-  // image behind the glass is dragged outwards towards the outline (up to 2x
-  // ref at the very edge, 0 in the middle of the slab).
-  vec2 off = -n * bend * ref * 2.0;
+  // Rim refraction: samples the backdrop from just inside the rim band, so the
+  // image near the outline is pulled outwards towards the edge. The pull is
+  // capped by the band itself, so it always stays on this side of the rim and
+  // can never jump across the slab to the far edge.
+  vec2 off = -n * bend * band * 0.42;
 
   // Chromatic dispersion: red bends the least, blue the most, so edges passing
   // behind the rim split into a coloured fringe.
@@ -196,19 +203,14 @@ void main() {
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
   col = mix(col + prismTint * glow * 0.92, col * (1.0 + prismTint * 2.2 * glow), clamp(lum * 1.6, 0.0, 1.0));
 
-  // Rainbow dispersion: a moving drop splits the light at its rim into a
-  // full spectral band, the hues rotating around the outline so every side
-  // shows a different colour. The band lives where the lens bends the
-  // backdrop hardest (just inside the outline) and fades out through the
-  // middle, so the centre of the drop stays completely clear.
+  // Spectral fringe: opt-in and deliberately tiny. Only a hairline right on
+  // the outline carries split colour (the hue turning once around the rim);
+  // it never fills the rim band or tints the body of the glass.
   float rainbowAmt = clamp(u_rainbow, 0.0, 1.0);
   if (rainbowAmt > 0.001) {
     float ang = atan(c.y, c.x) / 6.2831853 + 0.5;
-    float hue = fract(ang + 0.10 * sin(ang * 6.2831853 + 0.8));
-    vec3 spectrumTint = spectrum(hue);
-    float band = pow(bend, 1.7) * rainbowAmt;
-    col += spectrumTint * band * (0.34 + 0.38 * (1.0 - clamp(lum, 0.0, 1.0)));
-    col = mix(col, col * (0.70 + spectrumTint * 0.85), band * 0.42);
+    float fringe = pow(bend, 5.0) * rainbowAmt;
+    col += spectrum(ang) * fringe * 0.16;
   }
 
   // Fine white inner rim line, stronger on the lit side, and a soft darkening

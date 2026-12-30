@@ -1,4 +1,10 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 
 import '../core/app_controller.dart';
 import '../core/callum_tts.dart';
@@ -7,9 +13,11 @@ import '../core/edge_tts.dart';
 import '../core/elevenlabs_api.dart';
 import '../core/kitten_tts.dart';
 import '../core/kokoro_tts.dart';
+import '../core/neutts_clones.dart';
 import '../core/neutts_tts.dart';
 import '../core/playback.dart';
 import '../core/supertonic_tts.dart';
+import '../core/wav_join.dart';
 import '../models.dart';
 import '../theme.dart';
 import 'glass.dart';
@@ -139,7 +147,8 @@ class _VoiceSheetState extends State<_VoiceSheet> {
       case 'supertonic':
         return SupertonicTts.voices;
       case 'neutts':
-        return NeuttsTts.voices;
+        // The user's cloned voices come first, then the 20 built-in ones.
+        return [for (final clone in app.neuttsClones) clone.toVoiceOption(), ...NeuttsTts.voices];
       case 'chatterbox':
         return ChatterboxTts.voices;
       case 'device':
@@ -235,6 +244,39 @@ class _VoiceSheetState extends State<_VoiceSheet> {
     Navigator.of(context).pop();
   }
 
+  /// Opens the sheet that records or imports a voice sample and saves it as a
+  /// cloned NeuTTS Mini 1 voice. A saved clone is selected straight away.
+  Future<void> _openCloneSheet() async {
+    final added = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _CloneSheet(app: app),
+    );
+    if (!mounted) return;
+    if (added == true) setState(() => _filter = 'All');
+  }
+
+  Future<void> _confirmDeleteClone(VoiceOption v) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete cloned voice?', style: TextStyle(fontWeight: FontWeight.w800)),
+        content: Text('“${v.name}” and its saved sample will be removed from this device.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: context.lc.danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await app.removeNeuttsClone(v.id);
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.lc;
@@ -317,9 +359,17 @@ class _VoiceSheetState extends State<_VoiceSheet> {
                         border: Border.all(color: c.accent.withValues(alpha: 0.35)),
                       ),
                       child: Text(
-                        'NeuTTS Mini 1 is an open model on a free Hugging Face CPU Space, with all 20 built-in voices listed below by language. No key or token is needed. Each voice speaks its own language, so pick one that matches the book.',
+                        'NeuTTS Mini 1 is an open model on a free Hugging Face CPU Space. Arthur and Nora are the built-in English voices; the other 18 built-in voices speak other languages, listed below. To add more English voices, clone any voice you have the right to use from a 5 to 8 second recording. No key or token is needed.',
                         style: TextStyle(fontSize: 12.2, height: 1.4, color: c.subtext),
                       ),
+                    ),
+                  ),
+                if (engine == 'neutts')
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: SoftButton(label: 'Clone a voice', icon: Icons.mic_rounded, onPressed: _openCloneSheet),
                     ),
                   ),
                 if (engine == 'chatterbox' && app.hfToken.isEmpty)
@@ -608,6 +658,7 @@ class _VoiceSheetState extends State<_VoiceSheet> {
                     if (v.callumLike) const GlassTag(text: 'Callum-like', color: Color(0xFF2A8BB5), icon: Icons.auto_awesome_rounded),
                     if (v.tags.contains('Flagship')) GlassTag(text: 'Flagship', color: c.accent, icon: Icons.bolt_rounded),
                     if (v.tags.contains('Top pick')) GlassTag(text: 'Top pick', color: const Color(0xFF1D9B7A)),
+                    if (v.tags.contains('Cloned')) GlassTag(text: 'Cloned', color: c.accent, icon: Icons.mic_rounded),
                   ],
                 ),
                 if (v.description.isNotEmpty) ...[
@@ -618,11 +669,386 @@ class _VoiceSheetState extends State<_VoiceSheet> {
             ),
           ),
           const SizedBox(width: 6),
-          Padding(
-            padding: const EdgeInsets.only(top: 3),
-            child: Icon(selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, size: 22, color: selected ? c.accent : c.subtext.withValues(alpha: 0.5)),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (engine == 'neutts' && v.tags.contains('Cloned'))
+                IconButton(
+                  tooltip: 'Delete cloned voice',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                  onPressed: () => _confirmDeleteClone(v),
+                  icon: Icon(Icons.delete_outline_rounded, size: 20, color: c.subtext),
+                ),
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Icon(selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, size: 22, color: selected ? c.accent : c.subtext.withValues(alpha: 0.5)),
+              ),
+            ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Sheet that records or imports a short sample and saves it as a cloned
+/// NeuTTS Mini 1 voice. The sample is copied into the app's clone folder by
+/// [AppController.addNeuttsClone]; the free Space only receives a copy when a
+/// paragraph is spoken with the clone.
+class _CloneSheet extends StatefulWidget {
+  final AppController app;
+  const _CloneSheet({required this.app});
+
+  @override
+  State<_CloneSheet> createState() => _CloneSheetState();
+}
+
+class _CloneSheetState extends State<_CloneSheet> {
+  final TextEditingController _name = TextEditingController();
+  final TextEditingController _transcript = TextEditingController();
+  String _language = 'en';
+  String? _samplePath;
+  String _sampleLabel = '';
+  int _sampleMs = 0;
+
+  // The recorder is created on first use so the sheet still opens (and can be
+  // tested) on platforms without a microphone plugin.
+  AudioRecorder? _recorder;
+  bool _recording = false;
+  bool _busy = false;
+  String? _error;
+  int _recordedMs = 0;
+  Stopwatch? _watch;
+  Timer? _tick;
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    final rec = _recorder;
+    if (rec != null) {
+      if (_recording) unawaited(rec.cancel());
+      unawaited(rec.dispose());
+    }
+    _name.dispose();
+    _transcript.dispose();
+    super.dispose();
+  }
+
+  String _formatMs(int ms) => '${(ms / 1000).toStringAsFixed(1)} s';
+
+  Future<void> _startRecording() async {
+    if (_busy || _recording) return;
+    setState(() {
+      _error = null;
+    });
+    try {
+      final rec = _recorder ??= AudioRecorder();
+      final ok = await rec.hasPermission();
+      if (!ok) {
+        if (!mounted) return;
+        setState(() => _error = 'Microphone access is off. Allow it in Settings, or import an audio file instead.');
+        return;
+      }
+      final tmp = await getTemporaryDirectory();
+      final path = '${tmp.path}${Platform.pathSeparator}neutts_sample_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await rec.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          sampleRate: 16000,
+          bitRate: 64000,
+          numChannels: 1,
+        ),
+        path: path,
+      );
+      _watch = Stopwatch()..start();
+      _tick?.cancel();
+      _tick = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        if (!mounted || !_recording) return;
+        final ms = _watch!.elapsedMilliseconds;
+        setState(() => _recordedMs = ms);
+        if (ms >= kNeuttsSampleMaxSeconds * 1000) unawaited(_stopRecording());
+      });
+      if (!mounted) return;
+      setState(() {
+        _recording = true;
+        _recordedMs = 0;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _recording = false;
+        _error = 'Recording could not start on this device. Import an audio file instead.';
+      });
+    }
+  }
+
+  Future<void> _stopRecording() async {
+    if (!_recording) return;
+    _tick?.cancel();
+    _tick = null;
+    final ms = _watch?.elapsedMilliseconds ?? _recordedMs;
+    _watch?.stop();
+    String? path;
+    try {
+      path = await _recorder?.stop();
+    } catch (_) {
+      path = null;
+    }
+    if (!mounted) return;
+    setState(() {
+      _recording = false;
+      if (path != null && path.isNotEmpty) {
+        _samplePath = path;
+        _sampleMs = ms;
+        _sampleLabel = 'Recording - ${_formatMs(ms)}';
+        _error = null;
+      } else {
+        _error = 'The recording could not be saved. Try again, or import an audio file.';
+      }
+    });
+  }
+
+  Future<void> _importSample() async {
+    if (_busy || _recording) return;
+    setState(() {
+      _error = null;
+    });
+    try {
+      final picked = await FilePicker.pickFile(
+        dialogTitle: 'Choose a voice sample',
+        type: FileType.custom,
+        allowedExtensions: kNeuttsSampleExtensions,
+      );
+      if (picked == null) return;
+      final path = picked.path;
+      if (path == null || path.isEmpty) {
+        if (!mounted) return;
+        setState(() => _error = 'That file could not be opened on this device.');
+        return;
+      }
+      final file = File(path);
+      final size = await file.length();
+      var ms = 0;
+      if (path.toLowerCase().endsWith('.wav')) {
+        try {
+          ms = wavDurationMs(await file.readAsBytes());
+        } catch (_) {
+          ms = 0;
+        }
+      }
+      if (!mounted) return;
+      if (size > kNeuttsSampleMaxBytes) {
+        setState(() => _error = 'That file is larger than 20 MB. Use 5 to 8 seconds of speech.');
+        return;
+      }
+      if (ms > kNeuttsSampleMaxSeconds * 1000) {
+        setState(() => _error = 'That sample is ${(ms / 1000).round()} seconds long. Use 5 to 8 seconds of speech (at most 20).');
+        return;
+      }
+      setState(() {
+        _samplePath = path;
+        _sampleMs = ms;
+        _sampleLabel = ms > 0 ? '${picked.name} - ${_formatMs(ms)}' : picked.name;
+        _error = null;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Importing audio is not available on this device, or the file could not be read.');
+    }
+  }
+
+  Future<void> _save() async {
+    if (_busy || _recording) return;
+    final path = _samplePath;
+    if (path == null || path.isEmpty) {
+      setState(() => _error = 'Record or import a voice sample first.');
+      return;
+    }
+    if (_sampleMs > 0 && _sampleMs < 1000) {
+      setState(() => _error = 'That sample is very short. Use 5 to 8 seconds of clear speech.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final clone = await widget.app.addNeuttsClone(
+      name: _name.text,
+      transcript: _transcript.text,
+      languageCode: _language,
+      sourcePath: path,
+      durationMs: _sampleMs,
+    );
+    if (!mounted) return;
+    if (clone == null) {
+      setState(() {
+        _busy = false;
+        _error = widget.app.lastCloneError ?? 'The cloned voice could not be saved.';
+      });
+      return;
+    }
+    Navigator.of(context).pop(true);
+  }
+
+  Widget _label(String text) {
+    final c = context.lc;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Text(text, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: c.subtext, letterSpacing: 0.1)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.lc;
+    final h = MediaQuery.sizeOf(context).height;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: SizedBox(
+        height: h * 0.9,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('Clone a voice for NeuTTS', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: c.text, letterSpacing: -0.4)),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: _busy || _recording ? null : () => Navigator.of(context).pop(false),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    GlassPanel(
+                      radius: 16,
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                      child: Text(
+                        'Only clone a voice you have the right to use. Record one person speaking clearly for 5 to 8 seconds (at most 20) in the language you choose, then type exactly what they say. The free Space forgets uploaded samples after a while, so Athena uploads yours again whenever it is needed.',
+                        style: TextStyle(fontSize: 12.2, height: 1.4, color: c.subtext),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    _label('Voice name'),
+                    TextField(
+                      controller: _name,
+                      enabled: !_busy && !_recording,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: const InputDecoration(hintText: 'e.g. My narrator', isDense: true),
+                    ),
+                    const SizedBox(height: 14),
+                    _label('Language spoken in the sample'),
+                    Wrap(
+                      spacing: 7,
+                      runSpacing: 7,
+                      children: [
+                        for (final entry in kNeuttsLanguageNames.entries)
+                          GlassChip(
+                            selected: _language == entry.key,
+                            onTap: _busy || _recording ? null : () => setState(() => _language = entry.key),
+                            padding: const EdgeInsets.symmetric(horizontal: 11),
+                            child: Text(
+                              entry.value,
+                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: _language == entry.key ? c.onAccent : c.subtext),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    _label('Voice sample'),
+                    GlassPanel(
+                      radius: 16,
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                _recording ? Icons.fiber_manual_record_rounded : Icons.graphic_eq_rounded,
+                                size: 20,
+                                color: _recording ? const Color(0xFFE0606B) : c.accent,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _recording
+                                      ? 'Recording ${_formatMs(_recordedMs)} of $kNeuttsSampleMaxSeconds s'
+                                      : (_samplePath == null ? 'No sample yet' : _sampleLabel),
+                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: c.text),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              SoftButton(
+                                label: _recording ? 'Stop recording' : 'Record sample',
+                                icon: _recording ? Icons.stop_rounded : Icons.mic_rounded,
+                                onPressed: _busy ? null : (_recording ? _stopRecording : _startRecording),
+                              ),
+                              SoftButton(
+                                label: 'Import audio',
+                                icon: Icons.folder_open_rounded,
+                                onPressed: _busy || _recording ? null : _importSample,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    _label('What the sample says'),
+                    TextField(
+                      controller: _transcript,
+                      enabled: !_busy && !_recording,
+                      minLines: 2,
+                      maxLines: 4,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: const InputDecoration(hintText: 'Type exactly the words spoken in the sample.', isDense: true),
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 10),
+                      Text(_error!, style: TextStyle(fontSize: 12.8, height: 1.4, color: c.danger)),
+                    ],
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        SoftButton(
+                          label: _busy ? 'Saving…' : 'Save voice',
+                          icon: Icons.check_rounded,
+                          onPressed: _busy || _recording ? null : _save,
+                        ),
+                        SoftButton(
+                          label: 'Cancel',
+                          icon: Icons.close_rounded,
+                          onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

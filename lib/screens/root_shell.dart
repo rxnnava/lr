@@ -248,15 +248,15 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
         radius: radius - 1,
         // Crystal clear: no frost and no fill at all, so the only thing
         // between the eye and the backdrop is the lens itself. The bar
-        // magnifies what is behind it (zoom) and drags it out towards the
-        // capsule's edges with a chromatic split; only a quiet prismatic rim
-        // and the thin lit hairline finish it.
+        // magnifies what is behind it only slightly (zoom) and gives the
+        // whole capsule outline an even refracting rim with a chromatic
+        // split; a quiet prismatic glow and the thin lit hairline finish it.
         blur: 0,
-        zoom: 1.22,
-        refract: 26,
-        dispersion: 0.34,
-        rim: 0.62,
-        prism: 0.38,
+        zoom: 1.06,
+        refract: 18,
+        dispersion: 0.24,
+        rim: 0.58,
+        prism: 0.30,
         child: Container(
           height: _height - 2,
           decoration: BoxDecoration(
@@ -403,9 +403,9 @@ class _RestingPill extends StatelessWidget {
 
 /// The moving droplet: completely clear Liquid Glass with no fill, no tint
 /// and no gradient. It sits above the tabs so its own lens magnifies and
-/// refraction-bends the icons and labels underneath, with chromatic and
-/// rainbow dispersion around the rim, and it stretches along the bar and
-/// thins slightly as the drag speeds up.
+/// refraction-bends the icons and labels underneath, with a calm chromatic
+/// rim all the way round (no rainbow fill), and it stretches along the bar
+/// and thins slightly as the drag speeds up.
 class _SelectorPill extends StatelessWidget {
   final bool lifted;
 
@@ -445,19 +445,19 @@ class _SelectorPill extends StatelessWidget {
         child: LiquidGlass(
           key: const ValueKey('liquid-drop-lens'),
           radius: radius,
-          // Completely clear: no frost, no fill, no tint. Stronger zoom and
-          // refraction turn the pill into a drop that bends whatever icon or
-          // label passes under it; high dispersion and the rainbow rim split
-          // the light around its outline like the reference drop.
+          // Completely clear: no frost, no fill, no tint. A gentle zoom and
+          // an even rim band bend whatever icon or label passes under the
+          // drop, with a soft chromatic fringe and prism glow around the
+          // whole outline. No spectral band: the drop stays glass as it moves.
           blur: 0,
-          zoom: 1.38,
-          refract: 30,
-          dispersion: 0.55,
-          rim: 0.72,
-          prism: 0.55,
-          saturate: 1.9,
-          turbulence: 0.55,
-          rainbow: 0.90,
+          zoom: 1.07,
+          refract: 20,
+          dispersion: 0.30,
+          rim: 0.62,
+          prism: 0.34,
+          saturate: 1.25,
+          turbulence: 0.35,
+          rainbow: 0,
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: rr,

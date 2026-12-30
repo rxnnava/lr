@@ -396,7 +396,6 @@ class _VoiceSheetState extends State<_VoiceSheet> {
     return GlassPanel(
       width: double.infinity,
       radius: 14,
-      blur: 16,
       padding: const EdgeInsets.fromLTRB(12, 7, 12, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -544,9 +543,9 @@ class _VoiceSheetState extends State<_VoiceSheet> {
   Widget _voiceTile(BuildContext context, VoiceOption v, String engine, bool selected) {
     final c = context.lc;
     final initial = v.name.trim().isEmpty ? '?' : v.name.trim()[0].toUpperCase();
-    // Each voice is a glass card without a backdrop filter (a long list would
-    // otherwise run dozens of backdrop captures); it still gets the hairline
-    // border, inset specular layers, hover sheen and press dip.
+    // Each voice is a clear Liquid Glass card (no frost, so the list stays
+    // cheap to scroll): the lens and hairline do the work, with no painted
+    // specular or sheen layers.
     return GlassPanel(
       radius: 18,
       blur: 0,
@@ -563,9 +562,7 @@ class _VoiceSheetState extends State<_VoiceSheet> {
             alignment: Alignment.center,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              gradient: LinearGradient(
-                colors: v.callumLike ? const [Color(0xFF246B8F), Color(0xFF4BA3C7)] : [c.accent.withValues(alpha: 0.75), c.accent2.withValues(alpha: 0.75)],
-              ),
+              color: v.callumLike ? const Color(0xFF2F87AC) : c.accent,
             ),
             child: v.callumLike ? const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 19) : Text(initial, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 17)),
           ),

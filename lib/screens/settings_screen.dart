@@ -286,17 +286,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               shape: BoxShape.circle,
               color: selected ? color.withValues(alpha: 0.22) : Colors.transparent,
               border: Border.all(color: selected ? color : Colors.white.withValues(alpha: c.isDark ? 0.22 : 0.95), width: selected ? 2 : 1),
-              boxShadow: selected ? [BoxShadow(color: color.withValues(alpha: 0.35), blurRadius: 10, offset: const Offset(0, 3))] : null,
+              boxShadow: selected ? [BoxShadow(color: Colors.black.withValues(alpha: c.isDark ? 0.30 : 0.10), blurRadius: 10, offset: const Offset(0, 3))] : null,
             ),
+            // A flat swatch of the real accent colour: no gloss, shading or
+            // coloured glow, so what you pick is what you see.
             child: DecoratedBox(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color.lerp(color, Colors.white, 0.22)!, color],
-                ),
-              ),
+              decoration: BoxDecoration(shape: BoxShape.circle, color: color),
               child: selected ? Icon(Icons.check_rounded, size: 17, color: checkColor) : null,
             ),
           ),

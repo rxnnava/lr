@@ -996,9 +996,11 @@ void main() {
       expect(glass.saturate, closeTo(1.8, 0.001));
       expect(glass.turbulence, greaterThan(0.0));
 
-      // Panels default to the same 20px frosted glass.
+      // Panels join the same Liquid Glass family, but clear: no frost by
+      // default, so every card is a refracting lens rather than a frosted
+      // sheet of painted gloss.
       const panel = GlassPanel(child: SizedBox());
-      expect(panel.blur, closeTo(20, 0.001));
+      expect(panel.blur, 0);
     });
 
     testWidgets('glass chips and panels dip on press and still fire their taps', (tester) async {
@@ -1055,41 +1057,81 @@ void main() {
       expect(taps, 2);
     });
 
-    testWidgets('glass buttons are clear refracting lenses without painted shading', (tester) async {
+    testWidgets('every glass component is a clear refracting lens without painted shading', (tester) async {
       await tester.pumpWidget(MaterialApp(
         theme: buildLumenTheme(Brightness.dark, pureBlack: true),
         home: Scaffold(
           body: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                GlassIconButton(icon: Icons.search, onPressed: () {}, tooltip: 'Search'),
-                const SizedBox(height: 12),
-                GlassChip(onTap: () {}, child: const Text('Lens chip')),
-                const SizedBox(height: 12),
-                SoftButton(label: 'Soft lens', onPressed: () {}),
-              ],
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GlassIconButton(icon: Icons.search, onPressed: () {}, tooltip: 'Search'),
+                  const SizedBox(height: 12),
+                  GlassChip(onTap: () {}, child: const Text('Lens chip')),
+                  const SizedBox(height: 12),
+                  SoftButton(label: 'Soft lens', onPressed: () {}),
+                  const SizedBox(height: 12),
+                  GradientButton(label: 'Gradient lens', onPressed: () {}),
+                  const SizedBox(height: 12),
+                  GlassPanel(onTap: () {}, child: const Padding(padding: EdgeInsets.all(10), child: Text('Panel lens'))),
+                  const SizedBox(height: 12),
+                  GlassSegmented<String>(values: const ['One', 'Two'], selected: 'One', label: (v) => v, onChanged: (_) {}),
+                  const SizedBox(height: 12),
+                  const GlassTag(text: 'Tag lens'),
+                ],
+              ),
             ),
           ),
         ),
       ));
       await tester.pump();
 
-      // Every button is a clear (unfrosted), magnifying lens that refracts the
-      // backdrop, and none of them paints the old specular / sheen overlays.
+      // Every component - buttons, chips, panels, segmented track and tags -
+      // is a clear (unfrosted), magnifying lens that refracts the backdrop,
+      // and none of them paints the old specular / sheen / gloss layers.
       final lenses = tester.widgetList<LiquidGlass>(find.byType(LiquidGlass)).toList();
-      expect(lenses, isNotEmpty);
+      expect(lenses.length, 7);
       for (final g in lenses) {
-        expect(g.blur, 0, reason: 'buttons must not be frosted');
-        expect(g.zoom, greaterThan(1.0), reason: 'buttons must magnify the backdrop');
-        expect(g.refract, greaterThan(0), reason: 'buttons must refract the backdrop');
+        expect(g.blur, 0, reason: 'glass components must not be frosted');
+        expect(g.zoom, greaterThan(1.0), reason: 'glass components must magnify the backdrop');
+        expect(g.refract, greaterThan(0), reason: 'glass components must refract the backdrop');
       }
+      final panel = find.widgetWithText(GlassPanel, 'Panel lens');
+      final panelLens = tester.widget<LiquidGlass>(find.descendant(of: panel, matching: find.byType(LiquidGlass)));
+      expect(panelLens.blur, 0);
+      expect(panelLens.zoom, closeTo(1.06, 0.001));
+      final gradient = find.widgetWithText(GradientButton, 'Gradient lens');
+      expect(tester.widget<LiquidGlass>(find.descendant(of: gradient, matching: find.byType(LiquidGlass))).blur, 0);
+      final tag = find.widgetWithText(GlassTag, 'Tag lens');
+      expect(tester.widget<LiquidGlass>(find.descendant(of: tag, matching: find.byType(LiquidGlass))).zoom, greaterThan(1.0));
       final button = find.byType(GlassIconButton);
       expect(tester.widget<LiquidGlass>(find.descendant(of: button, matching: find.byType(LiquidGlass))).zoom, closeTo(1.12, 0.001));
       final chip = find.widgetWithText(GlassChip, 'Lens chip');
       expect(tester.widget<LiquidGlass>(find.descendant(of: chip, matching: find.byType(LiquidGlass))).zoom, closeTo(1.08, 0.001));
       final soft = find.widgetWithText(SoftButton, 'Soft lens');
       expect(tester.widget<LiquidGlass>(find.descendant(of: soft, matching: find.byType(LiquidGlass))).blur, 0);
+    });
+
+    testWidgets('frosted glass draws a backdrop filter only while Liquid Glass is on', (tester) async {
+      Widget probe(bool glass) => MaterialApp(
+            home: Theme(
+              data: buildLumenTheme(Brightness.dark, glass: glass),
+              child: const Center(
+                child: LiquidGlass(blur: 12, child: SizedBox(width: 80, height: 40)),
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(probe(true));
+      await tester.pump();
+      expect(find.byType(LiquidGlass), findsOneWidget);
+      expect(find.byType(BackdropFilter), findsOneWidget);
+
+      await tester.pumpWidget(probe(false));
+      await tester.pump();
+      expect(find.byType(LiquidGlass), findsOneWidget);
+      expect(find.byType(BackdropFilter), findsNothing);
     });
 
     testWidgets('native glass tab bar keeps the Flutter bar outside iOS', (tester) async {
@@ -1122,9 +1164,11 @@ void main() {
       await tester.pumpWidget(LumenApp(controller: controller, playback: playback));
       await tester.pumpAndSettle();
 
-      // Glass on: surfaces are backed by backdrop filters.
+      // Glass on: every surface is built from clear Liquid Glass lenses. In
+      // widget tests the shader filter is unavailable and clear lenses fall
+      // through to plain glass, so no BackdropFilter is needed.
       expect(find.byType(LiquidGlass), findsWidgets);
-      expect(find.byType(BackdropFilter), findsWidgets);
+      expect(find.byType(BackdropFilter), findsNothing);
 
       // The tab bar itself is clear (no frost), magnifies what is behind it
       // and refracts strongly along its rim.
@@ -1157,14 +1201,15 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool('lumen.v2.liquidGlass'), isFalse);
 
-      // On again: the glass surfaces and their backdrop filters come back.
+      // On again: the glass surfaces come back.
       await tester.ensureVisible(glassSwitch);
       await tester.pumpAndSettle();
       await tester.tap(glassSwitch);
       await tester.pumpAndSettle();
       expect(controller.liquidGlass, isTrue);
       expect(tester.widget<Switch>(glassSwitch).value, isTrue);
-      expect(find.byType(BackdropFilter), findsWidgets);
+      expect(find.byType(LiquidGlass), findsWidgets);
+      expect(find.byType(BackdropFilter), findsNothing);
       expect(prefs.getBool('lumen.v2.liquidGlass'), isTrue);
 
       await tester.pumpWidget(const SizedBox.shrink());

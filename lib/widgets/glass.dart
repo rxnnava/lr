@@ -42,17 +42,18 @@ class AuroraBackground extends StatelessWidget {
 }
 
 /// Neutral translucent fill, shared by every glass surface. Kept light enough
-/// that the backdrop behind the glass is clearly visible through it, with the
-/// refraction / prismatic rim and specular layers doing the heavy lifting.
-/// Dark modes use a barely-there white tint so the saturated backdrop still
-/// bleeds through while light modes rely on a brighter white veil.
+/// that the backdrop behind the glass stays clearly visible through it, with
+/// the refraction and prismatic rim doing the heavy lifting. Dark modes use a
+/// barely-there white tint so the backdrop still bleeds through; light modes
+/// rely on a soft white veil. The two stops differ only slightly, so the tint
+/// reads as a quiet wash instead of painted shading.
 List<Color> _glassFill(LumenColors c) {
   if (c.isDark) {
     return c.pureBlack
-        ? [Colors.white.withValues(alpha: 0.040), Colors.white.withValues(alpha: 0.014)]
-        : [Colors.white.withValues(alpha: 0.060), Colors.white.withValues(alpha: 0.024)];
+        ? [Colors.white.withValues(alpha: 0.036), Colors.white.withValues(alpha: 0.018)]
+        : [Colors.white.withValues(alpha: 0.052), Colors.white.withValues(alpha: 0.028)];
   }
-  return [Colors.white.withValues(alpha: 0.52), Colors.white.withValues(alpha: 0.24)];
+  return [Colors.white.withValues(alpha: 0.44), Colors.white.withValues(alpha: 0.28)];
 }
 
 /// How strongly [LiquidGlass.blur] is applied in the shader. The full value at
@@ -326,132 +327,13 @@ class _PressScaleState extends State<_PressScale> {
   }
 }
 
-/// Layered "inset" specular treatment painted over a glass fill. Flutter's
-/// BoxShadow only draws outside a box, so the CSS-style inset highlights are
-/// layered inside the clipped slab instead: a brighter white glow along the
-/// top-left that fades across the body, a faint diagonal sheen, a subtle dark
-/// shade hugging the bottom-right, and a 1px inner contour that together with
-/// the outer hairline gives the outline a thick, curved glass edge. All alphas
-/// are derived from the active [LumenColors] so light, dark and Pure Black
-/// each get their own strength.
-class _GlassSpecular extends StatelessWidget {
-  final double radius;
-  final double gain;
-
-  const _GlassSpecular({required this.radius, this.gain = 1.0});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.lc;
-    final dark = c.isDark;
-    final glowA = (dark ? (c.pureBlack ? 0.11 : 0.16) : 0.56) * gain;
-    final sheenA = (dark ? 0.035 : 0.11) * gain;
-    final shadeA = (dark ? 0.28 : 0.085) * gain;
-    final ringA = (dark ? (c.pureBlack ? 0.075 : 0.11) : 0.55) * gain;
-    final contourR = radius > 2 ? radius - 2 : 0.0;
-    return IgnorePointer(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Top-left glow fading out towards the centre.
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                stops: const [0.0, 0.09, 0.40, 1.0],
-                colors: [
-                  Colors.white.withValues(alpha: glowA),
-                  Colors.white.withValues(alpha: glowA * 0.42),
-                  Colors.white.withValues(alpha: 0.0),
-                  Colors.white.withValues(alpha: 0.0),
-                ],
-              ),
-            ),
-          ),
-          // Faint diagonal specular band across the body.
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: const Alignment(-0.95, -1.0),
-                end: const Alignment(0.95, 1.0),
-                stops: const [0.0, 0.24, 0.48, 0.74, 1.0],
-                colors: [
-                  Colors.white.withValues(alpha: 0.0),
-                  Colors.white.withValues(alpha: sheenA),
-                  Colors.white.withValues(alpha: 0.0),
-                  Colors.black.withValues(alpha: shadeA * 0.30),
-                  Colors.black.withValues(alpha: shadeA * 0.55),
-                ],
-              ),
-            ),
-          ),
-          // Bottom-right dark shade for depth.
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                stops: const [0.0, 0.58, 0.88, 1.0],
-                colors: [
-                  Colors.black.withValues(alpha: 0.0),
-                  Colors.black.withValues(alpha: 0.0),
-                  Colors.black.withValues(alpha: shadeA * 0.45),
-                  Colors.black.withValues(alpha: shadeA),
-                ],
-              ),
-            ),
-          ),
-          // 1px inner contour: the inner lip of the thick glass edge.
-          Padding(
-            padding: const EdgeInsets.all(1),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(contourR),
-                border: Border.all(color: Colors.white.withValues(alpha: ringA), width: 1),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Hover / press highlight: a soft diagonal specular band that fades in over
-/// the glass surface. Painted above the fill and below the content.
-class _GlassSheen extends StatelessWidget {
-  const _GlassSheen();
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = context.lc.isDark;
-    final a = dark ? 0.16 : 0.34;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          stops: const [0.0, 0.20, 0.40, 0.60, 1.0],
-          colors: [
-            Colors.white.withValues(alpha: 0.0),
-            Colors.white.withValues(alpha: a),
-            Colors.white.withValues(alpha: a * 0.55),
-            Colors.white.withValues(alpha: 0.0),
-            Colors.white.withValues(alpha: 0.0),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Rounded Liquid Glass surface: a frosted, saturated and refracted backdrop,
-/// a translucent gradient fill tuned for light / dark / Pure Black, a 1px
-/// hairline border that runs from a bright top-left to a dim bottom-right,
-/// layered inset specular highlights and a soft drop shadow. Surfaces with an
-/// [onTap] or [onLongPress] also lift slightly and show a specular sheen on
-/// hover, dip on press, and keep the standard ink ripple.
+/// Rounded Liquid Glass surface: a clear, unfrosted lens that magnifies and
+/// refracts whatever sits behind it, with a faint translucent tint, a 1px
+/// hairline rim and a soft drop shadow. Nothing is painted on top of the
+/// glass - no specular gloss, diagonal sheen or inner shade. Surfaces with an
+/// [onTap] or [onLongPress] also lift slightly on hover, dip on press, and
+/// keep the standard ink ripple. Pass a positive [blur] only when frost is
+/// really wanted; the default (0) is completely clear.
 class GlassPanel extends StatefulWidget {
   final Widget child;
   final EdgeInsetsGeometry? padding;
@@ -471,7 +353,7 @@ class GlassPanel extends StatefulWidget {
     this.padding,
     this.margin,
     this.radius = 20,
-    this.blur = 20,
+    this.blur = 0,
     this.color,
     this.borderColor,
     this.onTap,
@@ -521,58 +403,37 @@ class _GlassPanelState extends State<GlassPanel> {
       );
     }
 
-    // Layer order (bottom to top): translucent tinted fill, optional colour
-    // wash, layered specular highlights, hover sheen, then content / ripple.
+    // Clear lens, then only a faint translucent tint and an optional colour
+    // wash under the content. No painted gloss, sheen or inner shade: the
+    // refraction, the hairline rim and the backdrop behind it do the work.
     // StackFit.passthrough keeps the exact layout constraints the panel's
     // body always received, so existing layouts are untouched.
-    Widget inner = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: innerRadius,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: _glassFill(c),
+    final inner = LiquidGlass(
+      radius: innerR,
+      blur: widget.blur,
+      zoom: 1.06,
+      refract: (outerR * 0.85).clamp(6.0, 22.0).toDouble(),
+      dispersion: 0.24,
+      rim: 0.60,
+      prism: 0.42,
+      turbulence: 0.34,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: innerRadius,
+          gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: _glassFill(c)),
+        ),
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            if (widget.color != null)
+              Positioned.fill(
+                child: DecoratedBox(decoration: BoxDecoration(color: widget.color, borderRadius: innerRadius)),
+              ),
+            body,
+          ],
         ),
       ),
-      child: Stack(
-        fit: StackFit.passthrough,
-        children: [
-          if (widget.color != null)
-            Positioned.fill(
-              child: DecoratedBox(decoration: BoxDecoration(color: widget.color, borderRadius: innerRadius)),
-            ),
-          Positioned.fill(
-            child: _GlassSpecular(
-              radius: innerR > 2 ? innerR - 2 : 0,
-              gain: _hover ? 1.35 : (_down ? 1.2 : 1.0),
-            ),
-          ),
-          if (interactive)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: AnimatedOpacity(
-                  opacity: _down ? 1.0 : (_hover ? 0.85 : 0.0),
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOut,
-                  child: const _GlassSheen(),
-                ),
-              ),
-            ),
-          body,
-        ],
-      ),
     );
-    if (widget.blur > 0) {
-      inner = LiquidGlass(
-        radius: innerR,
-        blur: widget.blur,
-        refract: (outerR * 0.85).clamp(6.0, 22.0).toDouble(),
-        dispersion: 0.24,
-        rim: 0.60,
-        prism: 0.65,
-        child: inner,
-      );
-    }
 
     // 1px hairline border: brighter white on the lit top-left, quiet in the
     // bottom-right. Opacity tunes per theme (brightest in light mode, where
@@ -663,17 +524,11 @@ class _GlassIconButtonState extends State<GlassIconButton> {
     // A clear lens: only a whisper of tint over the refracting backdrop, so
     // the icon floats on glass instead of on a painted fill.
     final fill = active
-        ? [c.accent.withValues(alpha: dark ? 0.30 : 0.22), c.accent.withValues(alpha: dark ? 0.12 : 0.08)]
-        : (dark
-            ? [Colors.white.withValues(alpha: c.pureBlack ? 0.030 : 0.042), Colors.white.withValues(alpha: 0.010)]
-            : [Colors.white.withValues(alpha: 0.20), Colors.white.withValues(alpha: 0.06)]);
-    // 1px circular hairline border, lit from the top-left.
-    final rim = active
-        ? [Color.lerp(c.accent, Colors.white, 0.35)!, c.accent.withValues(alpha: 0.30)]
-        : [
-            Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.30 : 0.40) : 0.98),
-            dark ? Colors.white.withValues(alpha: 0.10) : c.border.withValues(alpha: 0.85),
-          ];
+        ? c.accent.withValues(alpha: dark ? 0.26 : 0.18)
+        : Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.028 : 0.038) : 0.16);
+    final hairline = active
+        ? Color.lerp(c.accent, Colors.white, 0.35)!
+        : (dark ? Colors.white.withValues(alpha: c.pureBlack ? 0.22 : 0.30) : c.border.withValues(alpha: 0.80));
     final scale = !enabled ? 1.0 : (_down ? 0.93 : (_hover ? 1.06 : 1.0));
 
     return Tooltip(
@@ -691,20 +546,18 @@ class _GlassIconButtonState extends State<GlassIconButton> {
             height: size,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: rim),
               boxShadow: [
                 BoxShadow(
-                  color: (active ? c.accent : Colors.black).withValues(alpha: dark ? 0.40 : (active ? 0.28 : 0.10)),
-                  blurRadius: active ? 16 : 14,
+                  color: (active ? c.accent : Colors.black).withValues(alpha: dark ? (active ? 0.26 : 0.34) : (active ? 0.16 : 0.09)),
+                  blurRadius: 14,
                   offset: const Offset(0, 5),
                 ),
               ],
             ),
-            padding: const EdgeInsets.all(1),
             // Clear, unfrosted glass that bends the backdrop like a small
-            // lens. No painted highlights: the refraction itself does the work.
+            // lens. No painted highlights: only a faint tint and a hairline.
             child: LiquidGlass(
-              radius: size > 2 ? (size - 2) / 2 : size / 2,
+              radius: size / 2,
               blur: 0,
               zoom: 1.12,
               refract: (size * 0.36).clamp(6.0, 14.0).toDouble(),
@@ -715,7 +568,8 @@ class _GlassIconButtonState extends State<GlassIconButton> {
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: fill),
+                  color: fill,
+                  border: Border.all(color: hairline, width: 1),
                 ),
                 child: Material(
                   type: MaterialType.transparency,
@@ -739,6 +593,7 @@ class _GlassIconButtonState extends State<GlassIconButton> {
     );
   }
 }
+
 
 class ScreenHeader extends StatelessWidget {
   final String title;
@@ -801,23 +656,38 @@ class GlassTag extends StatelessWidget {
     final c = context.lc;
     final dark = c.isDark;
     final tint = color ?? c.accent;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [tint.withValues(alpha: dark ? 0.22 : 0.18), tint.withValues(alpha: dark ? 0.10 : 0.08)],
+    // A small clear lens: the tag refracts the backdrop like the bigger
+    // controls, with only a faint tint and a hairline around it.
+    return LiquidGlass(
+      radius: 8,
+      blur: 0,
+      zoom: 1.06,
+      refract: 5,
+      dispersion: 0.22,
+      rim: 0.50,
+      prism: 0.26,
+      turbulence: 0.30,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          color: tint.withValues(alpha: dark ? 0.16 : 0.12),
+          border: Border.all(
+            color: dark
+                ? Colors.white.withValues(alpha: c.pureBlack ? 0.20 : 0.26)
+                : Colors.white.withValues(alpha: 0.75),
+            width: 1,
+          ),
         ),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white.withValues(alpha: dark ? 0.22 : 0.60), width: 1),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[Icon(icon, size: 11, color: tint), const SizedBox(width: 4)],
-          Text(text, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: tint)),
-        ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[Icon(icon, size: 11, color: tint), const SizedBox(width: 4)],
+              Text(text, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: tint)),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -882,36 +752,27 @@ class _GlassChipState extends State<GlassChip> {
     final rr = BorderRadius.circular(outerR);
     final innerRadius = BorderRadius.circular(innerR);
 
+    // Selected: a flat accent bead (opaque, so it needs no lens). Unselected:
+    // a clear lens with only a faint tint, no painted gloss or hover sheen.
     final fill = selected
-        ? [
-            Color.lerp(accent, Colors.white, 0.20)!.withValues(alpha: 0.96),
-            Color.lerp(accent, Colors.black, 0.06)!.withValues(alpha: 0.94),
-          ]
-        : (dark
-            ? [
-                Colors.white.withValues(alpha: c.pureBlack ? 0.030 : 0.040),
-                Colors.white.withValues(alpha: 0.010),
-              ]
-            : [Colors.white.withValues(alpha: 0.20), Colors.white.withValues(alpha: 0.06)]);
-    // 1px hairline: bright top-left fading to a quiet bottom-right.
+        ? Color.lerp(accent, Colors.black, 0.05)!.withValues(alpha: 0.97)
+        : Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.026 : 0.038) : 0.16);
     final hairline = selected
-        ? [Color.lerp(accent, Colors.white, 0.62)!, accent.withValues(alpha: 0.35)]
-        : [
-            Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.24 : 0.32) : 0.98),
-            dark ? Colors.white.withValues(alpha: 0.07) : c.border.withValues(alpha: 0.85),
-          ];
-    final shadow = selected
-        ? [BoxShadow(color: accent.withValues(alpha: dark ? 0.40 : 0.30), blurRadius: 12, offset: const Offset(0, 4))]
-        : [BoxShadow(color: Colors.black.withValues(alpha: dark ? 0.30 : 0.07), blurRadius: 10, offset: const Offset(0, 3))];
+        ? Color.lerp(accent, Colors.white, 0.40)!
+        : (dark ? Colors.white.withValues(alpha: c.pureBlack ? 0.22 : 0.28) : c.border.withValues(alpha: 0.80));
+    final shadow = [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: dark ? (selected ? 0.36 : 0.30) : (selected ? 0.14 : 0.08)),
+        blurRadius: selected ? 12 : 10,
+        offset: const Offset(0, 3),
+      ),
+    ];
     final scale = !on ? 1.0 : (_down ? 0.95 : (_hover ? 1.045 : 1.0));
 
     Widget body = Padding(padding: widget.padding, child: widget.child);
     if (selected) {
       body = DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: innerRadius,
-          gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: fill),
-        ),
+        decoration: BoxDecoration(borderRadius: innerRadius, color: fill),
         child: body,
       );
     } else {
@@ -927,10 +788,7 @@ class _GlassChipState extends State<GlassChip> {
         prism: 0.28,
         turbulence: 0.30,
         child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: innerRadius,
-            gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: fill),
-          ),
+          decoration: BoxDecoration(borderRadius: innerRadius, color: fill),
           child: body,
         ),
       );
@@ -953,7 +811,7 @@ class _GlassChipState extends State<GlassChip> {
             padding: const EdgeInsets.all(1),
             decoration: BoxDecoration(
               borderRadius: rr,
-              gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: hairline),
+              color: hairline,
               boxShadow: shadow,
             ),
             child: ClipRRect(borderRadius: innerRadius, child: body),
@@ -985,8 +843,8 @@ class GlassSegmented<T> extends StatelessWidget {
     final c = context.lc;
     final dark = c.isDark;
     // Apple Books-style neutral control: a clear glass track that refracts
-    // the backdrop and a lifted, lighter translucent pill for the selected
-    // value (no accent fill, no painted highlights).
+    // the backdrop and a flat, lighter translucent pill for the selected
+    // value (no accent fill, no painted highlights or shading).
     final children = values.map((v) {
       final active = v == selected;
       return Expanded(
@@ -1004,14 +862,11 @@ class GlassSegmented<T> extends StatelessWidget {
               decoration: BoxDecoration(
                 color: active
                     ? (dark
-                        ? Colors.white.withValues(alpha: c.pureBlack ? 0.10 : 0.13)
-                        : Colors.white.withValues(alpha: 0.62))
+                        ? Colors.white.withValues(alpha: c.pureBlack ? 0.11 : 0.14)
+                        : Colors.white.withValues(alpha: 0.66))
                     : null,
                 borderRadius: BorderRadius.circular(13),
-                border: active ? Border.all(color: Colors.white.withValues(alpha: dark ? 0.34 : 0.98), width: 1) : null,
-                boxShadow: active
-                    ? [BoxShadow(color: Colors.black.withValues(alpha: dark ? 0.30 : 0.10), blurRadius: 10, offset: const Offset(0, 3))]
-                    : null,
+                border: active ? Border.all(color: Colors.white.withValues(alpha: dark ? 0.24 : 0.90), width: 1) : null,
               ),
               child: FittedBox(
                 fit: BoxFit.scaleDown,
@@ -1027,25 +882,18 @@ class GlassSegmented<T> extends StatelessWidget {
         ),
       );
     }).toList();
-    // Outer 1px hairline rim, lit top-left, plus a soft drop shadow.
+    // Flat 1px hairline rim plus a soft drop shadow.
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.28 : 0.36) : 0.98),
-            dark ? Colors.white.withValues(alpha: 0.08) : c.border.withValues(alpha: 0.85),
-          ],
-        ),
+        color: dark ? Colors.white.withValues(alpha: c.pureBlack ? 0.24 : 0.30) : c.border.withValues(alpha: 0.80),
         boxShadow: [
           BoxShadow(color: Colors.black.withValues(alpha: dark ? 0.36 : 0.09), blurRadius: 22, offset: const Offset(0, 8)),
         ],
       ),
       padding: const EdgeInsets.all(1),
       // Clear, unfrosted glass track that bends the backdrop; no painted
-      // highlights, so only the lens and the lit hairline define it.
+      // highlights, so only the lens and the hairline define it.
       child: LiquidGlass(
         radius: 17,
         blur: 0,
@@ -1058,13 +906,7 @@ class GlassSegmented<T> extends StatelessWidget {
         child: DecoratedBox(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: dark
-                  ? [Colors.white.withValues(alpha: c.pureBlack ? 0.028 : 0.036), Colors.white.withValues(alpha: 0.010)]
-                  : [Colors.white.withValues(alpha: 0.22), Colors.white.withValues(alpha: 0.09)],
-            ),
+            color: Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.028 : 0.040) : 0.18),
           ),
           child: Padding(
             padding: const EdgeInsets.all(3),
@@ -1127,8 +969,10 @@ class GradientButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.lc;
+    final dark = c.isDark;
     final disabled = onPressed == null;
-    final rr = BorderRadius.circular(13);
+    const radius = 13.0;
+    final rr = BorderRadius.circular(radius);
     final fg = c.onAccent;
     return _PressScale(
       enabled: !disabled,
@@ -1136,34 +980,49 @@ class GradientButton extends StatelessWidget {
       pressScale: 0.96,
       child: Opacity(
         opacity: disabled ? 0.45 : 1,
-        child: DecoratedBox(
+        child: Container(
           decoration: BoxDecoration(
             borderRadius: rr,
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color.lerp(c.accent, Colors.white, 0.22)!, c.accent, Color.lerp(c.accent, Colors.black, 0.14)!],
-            ),
             boxShadow: [
-              BoxShadow(color: c.accent.withValues(alpha: 0.34), blurRadius: 16, offset: const Offset(0, 7)),
+              BoxShadow(color: Colors.black.withValues(alpha: dark ? 0.30 : 0.09), blurRadius: 12, offset: const Offset(0, 4)),
             ],
           ),
-          child: Material(
-            color: Colors.transparent,
-            borderRadius: rr,
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: onPressed,
-              splashColor: fg.withValues(alpha: 0.16),
-              highlightColor: fg.withValues(alpha: 0.08),
-              child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: compact ? 14 : 18, vertical: compact ? 10 : 12),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (icon != null) ...[Icon(icon, size: compact ? 16 : 18, color: fg), const SizedBox(width: 6)],
-                    Text(label, style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: compact ? 13.5 : 14.5)),
-                  ],
+          // Accent-tinted Liquid Glass: the same clear lens as every other
+          // control, laid over a flat accent tint (no gloss, no gradient
+          // shading and no coloured glow).
+          child: LiquidGlass(
+            radius: radius,
+            blur: 0,
+            zoom: 1.10,
+            refract: 11,
+            dispersion: 0.24,
+            rim: 0.58,
+            prism: 0.34,
+            turbulence: 0.30,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: rr,
+                color: c.accent.withValues(alpha: 0.95),
+                border: Border.all(color: Colors.white.withValues(alpha: dark ? 0.26 : 0.45), width: 1),
+              ),
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: rr,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onPressed,
+                  splashColor: fg.withValues(alpha: 0.16),
+                  highlightColor: fg.withValues(alpha: 0.08),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: compact ? 14 : 18, vertical: compact ? 10 : 12),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (icon != null) ...[Icon(icon, size: compact ? 16 : 18, color: fg), const SizedBox(width: 6)],
+                        Text(label, style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: compact ? 13.5 : 14.5)),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1234,15 +1093,9 @@ class _SoftButtonState extends State<SoftButton> {
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(radius),
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: dark
-                        ? [Colors.white.withValues(alpha: 0.030), Colors.white.withValues(alpha: 0.010)]
-                        : [Colors.white.withValues(alpha: 0.22), Colors.white.withValues(alpha: 0.08)],
-                  ),
+                  color: Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.028 : 0.040) : 0.16),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.26 : 0.32) : 0.92),
+                    color: dark ? Colors.white.withValues(alpha: c.pureBlack ? 0.22 : 0.28) : c.border.withValues(alpha: 0.80),
                     width: 1,
                   ),
                 ),

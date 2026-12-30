@@ -19,25 +19,32 @@ repository by GitHub Actions (or on any Mac with Xcode).
   GitHub Actions workflow builds from.
 - `test/` - Flutter widget and unit tests.
 
-## Liquid Glass tab bar
+## Liquid Glass
 
-The floating bottom tab bar is as clear as it can be: no frost and no fill, so
-the content behind it stays visible while the lens magnifies and refracts it.
+Every surface in the app - the tab bar and its selector pill, cards and panels,
+chips, tags, the segmented control and every button - is a clear, unfrosted
+Liquid Glass lens: it magnifies and refracts the backdrop through
+`shaders/liquid_glass.frag`, with only a faint tint and a hairline rim on
+top. Nothing paints a gloss, specular highlight, diagonal sheen or inner shade
+over the glass.
 
+- **The selector pill** is the clearest piece: almost no tint, its own
+  magnifying lens and rim, and liquid movement - it stretches along the bar and
+  thins slightly as a drag speeds up, then springs to the nearest slot on
+  release with a gentle overshoot that carries the flick's velocity.
+- **The bar itself** is a little dimmer than the pill but still clear: a faint
+  neutral shade sits under its lens, so the pill reads as the brighter drop of
+  glass resting on it.
 - **iOS 26 and newer, built with Xcode 26**: the bar is a real UIKit view using
-  Apple's `UIGlassEffect` - a clear glass capsule for the bar and a regular
-  glass pill for the selected tab, with SF Symbols and labels drawn on top. The
-  pill can be tapped or dragged across the tabs and springs back to the nearest
-  slot on release.
+  Apple's `UIGlassEffect` - regular glass with a faint neutral shade for the
+  bar and clear glass for the pill, with SF Symbols and labels drawn on top.
+  The pill can be tapped or dragged across the tabs; tab colours cross-fade as
+  the selection changes.
 - **Everything else** (older iOS, other platforms, a build made with older
   Xcode, or when Liquid Glass is switched off in Settings > Customisation): the
-  app uses its own Flutter shader bar, which behaves the same way.
-
-The native bar lives entirely in `ios/Runner/AppDelegate.swift` and talks to
-Dart through the `athena/native_glass` method channel and the
-`athena/glass_tab_bar` platform view. The Dart side is
-`lib/widgets/native_glass.dart`, and it falls back to the shader bar whenever
-the native side is unavailable.
+  app uses its own Flutter shader bar, which behaves the same way. With Liquid
+  Glass off, every surface becomes a flat solid fill and no backdrop filter is
+  drawn.
 
 ## Building
 

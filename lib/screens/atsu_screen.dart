@@ -302,7 +302,6 @@ class _AtsuScreenState extends State<AtsuScreen> {
           Expanded(
             child: GlassPanel(
               radius: 13,
-              blur: 12,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               child: Row(
                 children: [

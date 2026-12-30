@@ -150,10 +150,13 @@ final class NativeGlassPlatformView: NSObject, FlutterPlatformView {
 
 // MARK: - The bar
 
-/// The floating Liquid Glass tab bar: a clear glass capsule that magnifies and
-/// refracts whatever the Flutter content underneath draws, with a glass
-/// selector pill that can be dragged across the tabs and springs back to the
-/// nearest slot on release. Tapping a tab selects it directly.
+/// The floating Liquid Glass tab bar: a capsule of regular glass with a
+/// faint neutral shade (a little dimmer than before, still clear) that
+/// refracts whatever the Flutter content underneath draws, and a clearer
+/// selector pill made of clear glass resting on top of it. The pill can be
+/// dragged across the tabs - stretching like a drop of liquid as it speeds up
+/// - and springs back to the nearest slot on release. Tapping a tab selects
+/// it directly.
 final class GlassTabBar: UIView {
   struct TabItem {
     let id: String
@@ -183,8 +186,10 @@ final class GlassTabBar: UIView {
   private var isDark = true
   private var pureBlack = false
 
-  // iOS 26 glass layers. Bottom to top: bar glass, pill glass, then the cells.
+  // iOS 26 glass layers. Bottom to top: bar glass, the faint shade that
+  // dims the bar, the clearer pill glass, then the cells.
   private var barGlass: UIView?
+  private var barShade: UIView?
   private var pillGlass: UIView?
   // Pre-iOS 26 stand-ins, so the view is never invisible if it is created there.
   private var legacyBackdrop: UIVisualEffectView?
@@ -192,6 +197,9 @@ final class GlassTabBar: UIView {
 
   private var isDragging = false
   private var dragCenterX: CGFloat = 0
+  /// 0..1 stretch while dragging: the pill elongates along the bar and thins
+  /// slightly as the finger speeds up, then relaxes when it slows or lands.
+  private var dragStretch: CGFloat = 0
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -222,13 +230,25 @@ final class GlassTabBar: UIView {
   private func buildBackdrop() {
 #if compiler(>=6.2)
     if #available(iOS 26.0, *) {
-      let bar = makeGlassView(style: .clear, interactive: false)
+      // The bar is regular glass with a faint neutral shade over it: a
+      // little dimmer than clear glass, still clear enough to see through.
+      let bar = makeGlassView(style: .regular, interactive: false)
       addSubview(bar)
       barGlass = bar
 
-      let pill = makeGlassView(style: .regular, interactive: false)
+      let shade = UIView()
+      shade.isUserInteractionEnabled = false
+      shade.clipsToBounds = true
+      shade.layer.cornerCurve = .continuous
+      addSubview(shade)
+      barShade = shade
+
+      // The pill on top stays clear glass, so it reads as the brighter,
+      // clearer drop of liquid resting on the shaded bar.
+      let pill = makeGlassView(style: .clear, interactive: false)
       addSubview(pill)
       pillGlass = pill
+      updateBarShade()
       return
     }
 #endif
@@ -262,6 +282,19 @@ final class GlassTabBar: UIView {
   }
 #endif
 
+  /// Faint neutral shade over the bar glass so the capsule sits a little
+  /// dimmer than the clear pill resting on it. It never covers the pill.
+  private func updateBarShade() {
+    guard let shade = barShade else { return }
+    let alpha: CGFloat
+    if isDark {
+      alpha = pureBlack ? 0.18 : 0.12
+    } else {
+      alpha = 0.04
+    }
+    shade.backgroundColor = UIColor.black.withAlphaComponent(alpha)
+  }
+
   // MARK: Data from Dart
 
   /// Applies a creation / update payload:
@@ -294,6 +327,7 @@ final class GlassTabBar: UIView {
       overrideUserInterfaceStyle = value ? .dark : .light
       layer.shadowOpacity = value ? (pureBlack ? 0.55 : 0.40) : 0.12
     }
+    updateBarShade()
 
     let target: Int
     if let id = args["selected"] as? String, let index = tabs.firstIndex(where: { $0.id == id }) {
@@ -303,7 +337,7 @@ final class GlassTabBar: UIView {
     }
     let selectionChanged = target != selectedIndex
     selectedIndex = target
-    refreshCells()
+    refreshCells(animated: selectionChanged)
     if !isDragging {
       movePillToSlot(animated: selectionChanged && window != nil)
     }
@@ -327,14 +361,30 @@ final class GlassTabBar: UIView {
     }
   }
 
-  private func refreshCells() {
+  /// Refreshes every tab's look. When the selection changes while the bar
+  /// is on screen, the new active / inactive colours and glyphs cross-fade
+  /// instead of flipping abruptly, which keeps the drag feeling fluid.
+  private func refreshCells(animated: Bool = true) {
     for (index, cell) in cells.enumerated() where index < tabs.count {
-      cell.configure(
-        item: tabs[index],
-        selected: index == selectedIndex,
-        textColor: textColor,
-        subtextColor: subtextColor
-      )
+      let update = {
+        cell.configure(
+          item: self.tabs[index],
+          selected: index == self.selectedIndex,
+          textColor: self.textColor,
+          subtextColor: self.subtextColor
+        )
+      }
+      if animated && window != nil {
+        UIView.transition(
+          with: cell,
+          duration: 0.18,
+          options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
+          animations: update,
+          completion: nil
+        )
+      } else {
+        update()
+      }
     }
   }
 
@@ -346,6 +396,10 @@ final class GlassTabBar: UIView {
     guard bounds.width > 0, bounds.height > 0 else { return }
 
     barGlass?.frame = bounds
+    if let shade = barShade {
+      shade.frame = bounds
+      shade.layer.cornerRadius = bounds.height / 2
+    }
     if let backdrop = legacyBackdrop {
       backdrop.frame = bounds
       backdrop.layer.cornerRadius = bounds.height / 2
@@ -365,8 +419,8 @@ final class GlassTabBar: UIView {
       pill.isHidden = count == 0
       if count > 0 {
         pill.frame = isDragging
-          ? pillFrame(centerX: dragCenterX, lifted: true)
-          : pillFrame(centerX: slotCenter(selectedIndex), lifted: false)
+          ? pillFrame(centerX: dragCenterX, lifted: true, stretch: dragStretch)
+          : pillFrame(centerX: slotCenter(selectedIndex), lifted: false, stretch: 0)
       }
     }
   }
@@ -377,15 +431,19 @@ final class GlassTabBar: UIView {
   }
 
   /// The pill's frame for a given centre. While lifted it swells by
-  /// `liftScale` around that centre, like the Flutter bar's AnimatedScale.
-  private func pillFrame(centerX: CGFloat, lifted: Bool) -> CGRect {
+  /// liftScale around that centre, like the Flutter bar's AnimatedScale;
+  /// stretch (0..1) additionally pulls it wider along the bar and makes it
+  /// a touch thinner, so fast drags look like liquid being pulled sideways.
+  private func pillFrame(centerX: CGFloat, lifted: Bool, stretch: CGFloat = 0) -> CGRect {
     let count = max(cells.count, 1)
     let cellWidth = bounds.width / CGFloat(count)
     let baseWidth = max(0, cellWidth - pillInset * 2)
     let baseHeight = max(0, bounds.height - pillInset * 2)
-    let scale: CGFloat = lifted ? liftScale : 1
-    let width = baseWidth * scale
-    let height = baseHeight * scale
+    let s = lifted ? max(0, min(stretch, 1)) : 0
+    let widthScale: CGFloat = lifted ? liftScale + 0.22 * s : 1
+    let heightScale: CGFloat = lifted ? liftScale - 0.10 * s : 1
+    let width = baseWidth * widthScale
+    let height = baseHeight * heightScale
     let low = pillInset + width / 2
     let high = bounds.width - pillInset - width / 2
     let minX = min(low, high)
@@ -394,19 +452,26 @@ final class GlassTabBar: UIView {
     return CGRect(x: cx - width / 2, y: bounds.midY - height / 2, width: width, height: height)
   }
 
-  private func movePillToSlot(animated: Bool) {
+  /// Springs the pill to the selected slot. The spring is under-damped so
+  /// the pill overshoots slightly and wobbles into place like a drop of
+  /// liquid, and velocity (the finger's horizontal speed in points per
+  /// second) throws it towards the destination so a fast flick carries
+  /// through instead of stopping at the slot.
+  private func movePillToSlot(animated: Bool, velocity: CGFloat = 0) {
     guard let pill = pillView else { return }
     guard bounds.width > 0, bounds.height > 0, !cells.isEmpty else {
       setNeedsLayout()
       return
     }
-    let target = pillFrame(centerX: slotCenter(selectedIndex), lifted: false)
+    let target = pillFrame(centerX: slotCenter(selectedIndex), lifted: false, stretch: 0)
     if animated {
+      let travel = target.midX - pill.frame.midX
+      let kick: CGFloat = abs(travel) > 1 ? max(-2.6, min(2.6, velocity / travel)) : 0
       UIView.animate(
-        withDuration: 0.34,
+        withDuration: 0.5,
         delay: 0,
-        usingSpringWithDamping: 0.82,
-        initialSpringVelocity: 0.3,
+        usingSpringWithDamping: 0.68,
+        initialSpringVelocity: kick,
         options: [.beginFromCurrentState, .allowUserInteraction]
       ) {
         pill.frame = target
@@ -454,19 +519,26 @@ final class GlassTabBar: UIView {
     let x = gesture.location(in: self).x
     switch gesture.state {
     case .began:
-      // The pill jumps under the finger and swells; it then tracks the finger
-      // one-to-one.
+      // The pill jumps under the finger and swells; from here it tracks the
+      // finger one-to-one and stretches with the drag speed.
       isDragging = true
       dragCenterX = x
-      pill.frame = pillFrame(centerX: x, lifted: true)
+      dragStretch = 0
+      pill.frame = pillFrame(centerX: x, lifted: true, stretch: 0)
       updateSelection(forCenterX: x)
     case .changed:
       dragCenterX = x
-      pill.frame = pillFrame(centerX: x, lifted: true)
+      // Ease the stretch towards the current speed so the shape flows
+      // smoothly instead of snapping with every touch event.
+      let targetStretch = min(abs(gesture.velocity(in: self).x) / 1700, 1)
+      dragStretch += (targetStretch - dragStretch) * 0.45
+      pill.frame = pillFrame(centerX: x, lifted: true, stretch: dragStretch)
       updateSelection(forCenterX: x)
     case .ended, .cancelled, .failed:
+      let flick = gesture.velocity(in: self).x
       isDragging = false
-      movePillToSlot(animated: true)
+      dragStretch = 0
+      movePillToSlot(animated: true, velocity: flick)
     default:
       break
     }

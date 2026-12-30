@@ -89,9 +89,11 @@ class _RootShellState extends State<RootShell> {
             ),
           ),
           // Floating Liquid Glass tab bar in the spirit of the Apple Books
-          // tab bar: a clear, unfrosted lens that magnifies and refracts the
-          // content scrolling beneath it, with a selector pill that can be
-          // dragged across the tabs and snaps to the nearest one on release.
+          // tab bar: an unfrosted lens over a faint neutral shade (a little
+          // dimmer than the pill, still clear) that magnifies and refracts
+          // the content scrolling beneath it, with a clearer selector pill
+          // that can be dragged across the tabs and springs to the nearest
+          // one on release.
           if (tabs.length > 1)
             Align(
               alignment: Alignment.bottomCenter,
@@ -123,10 +125,12 @@ class _RootShellState extends State<RootShell> {
   }
 }
 
-/// Apple-Liquid-Glass bottom bar: a clear, magnifying, refracting capsule with
-/// a glass selector pill. The pill follows a horizontal drag, the active tab switches
-/// live as the pill crosses each slot, and on release the pill snaps to the
-/// nearest tab. Tapping a tab still selects it directly.
+/// Apple-Liquid-Glass bottom bar: a clear, magnifying, refracting capsule
+/// dimmed only by a faint neutral shade, with a clearer glass selector pill.
+/// The pill follows a horizontal drag, stretching with the drag speed, the
+/// active tab switches live as the pill crosses each slot, and on release the
+/// pill springs to the nearest tab with a gentle overshoot. Tapping a tab
+/// still selects it directly.
 class _LiquidTabBar extends StatefulWidget {
   final List<String> tabs;
   final String current;
@@ -142,19 +146,44 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
   static const double _height = 62;
   static const double _inset = 5;
 
+  /// Gentle overshoot for the release snap, so the pill settles like a drop
+  /// of liquid instead of stopping dead.
+  static const Curve _snapCurve = Cubic(0.22, 1.28, 0.36, 1.0);
+
   /// Left edge of the pill while it is being dragged; null when it rests on
   /// the selected tab's slot.
   double? _dragX;
 
+  /// Smoothed horizontal drag speed in logical pixels per second, and the
+  /// 0..1 stretch it maps to while the pill is being dragged.
+  double _dragVelocity = 0;
+  double _dragStretch = 0;
+  Duration? _dragStamp;
+
   void _dragStart(double slotLeft) {
-    setState(() => _dragX = slotLeft);
+    setState(() {
+      _dragX = slotLeft;
+      _dragVelocity = 0;
+      _dragStretch = 0;
+      _dragStamp = null;
+    });
   }
 
   void _dragUpdate(DragUpdateDetails details, double width, double cellWidth, double pillWidth) {
     final cur = _dragX;
     if (cur == null) return;
+    final dx = details.delta.dx;
+    final stamp = details.sourceTimeStamp;
+    final last = _dragStamp;
+    final micros = (stamp != null && last != null) ? (stamp - last).inMicroseconds : 16000;
+    _dragStamp = stamp;
+    if (micros > 0) {
+      final instant = dx / (micros / 1e6);
+      _dragVelocity = _dragVelocity * 0.55 + instant * 0.45;
+      _dragStretch = (_dragVelocity.abs() / 1500).clamp(0.0, 1.0).toDouble();
+    }
     final maxLeft = width - _inset - pillWidth;
-    final next = (cur + details.delta.dx).clamp(_inset, maxLeft < _inset ? _inset : maxLeft).toDouble();
+    final next = (cur + dx).clamp(_inset, maxLeft < _inset ? _inset : maxLeft).toDouble();
     final center = next + pillWidth / 2;
     final index = (center / cellWidth).floor().clamp(0, widget.tabs.length - 1);
     setState(() => _dragX = next);
@@ -164,7 +193,12 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
 
   void _dragEnd() {
     if (_dragX == null) return;
-    setState(() => _dragX = null);
+    setState(() {
+      _dragX = null;
+      _dragVelocity = 0;
+      _dragStretch = 0;
+      _dragStamp = null;
+    });
   }
 
   @override
@@ -175,6 +209,11 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
     final radius = _height / 2;
     final rimTop = Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.26 : 0.32) : 0.95);
     final rimBottom = dark ? Colors.white.withValues(alpha: 0.08) : c.border;
+    // The bar itself is a little dimmer than the pill: a faint neutral shade
+    // sits under the lens so the capsule recedes slightly while staying clear.
+    final barTint = dark
+        ? Colors.black.withValues(alpha: c.pureBlack ? 0.20 : 0.15)
+        : Colors.black.withValues(alpha: 0.05);
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(radius),
@@ -200,8 +239,14 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
         dispersion: 0.34,
         rim: 0.62,
         prism: 0.38,
-        child: SizedBox(
+        // The faint shade lives inside the lens, under the pill, so the pill
+        // on top still reads as the clearer, lifted drop of glass.
+        child: Container(
             height: _height - 2,
+            decoration: BoxDecoration(
+              color: barTint,
+              borderRadius: BorderRadius.circular(radius - 1),
+            ),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final width = constraints.maxWidth;
@@ -224,13 +269,13 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
                     children: [
                       AnimatedPositioned(
                         key: const ValueKey('tab-selector-pill'),
-                        duration: dragging ? Duration.zero : const Duration(milliseconds: 240),
-                        curve: dragging ? Curves.linear : Curves.easeOutCubic,
+                        duration: dragging ? Duration.zero : const Duration(milliseconds: 340),
+                        curve: dragging ? Curves.linear : _snapCurve,
                         left: left,
                         top: _inset,
                         width: pillWidth,
                         height: pillHeight,
-                        child: _SelectorPill(lifted: dragging),
+                        child: _SelectorPill(lifted: dragging, stretch: dragging ? _dragStretch : 0),
                       ),
                       Row(
                         children: [
@@ -260,7 +305,12 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
 /// more at its edges as it slides across.
 class _SelectorPill extends StatelessWidget {
   final bool lifted;
-  const _SelectorPill({required this.lifted});
+
+  /// 0..1 stretch from the current drag speed: the pill elongates along the
+  /// bar and thins slightly as it moves faster, so it flows instead of
+  /// sliding as a rigid block.
+  final double stretch;
+  const _SelectorPill({required this.lifted, this.stretch = 0});
 
   @override
   Widget build(BuildContext context) {
@@ -270,23 +320,33 @@ class _SelectorPill extends StatelessWidget {
     final rr = BorderRadius.circular(radius);
     // With Liquid Glass off the pill sits on a solid bar, so it needs a more
     // opaque fill of its own to stay clearly lifted. With glass on the fill is
-    // only a faint tint; the pill is mostly its own small lens and rim.
-    final fill = c.glassEnabled
-        ? (dark
-            ? [
-                Colors.white.withValues(alpha: c.pureBlack ? 0.030 : 0.042),
-                Colors.white.withValues(alpha: c.pureBlack ? 0.010 : 0.016),
-              ]
-            : [Colors.white.withValues(alpha: 0.34), Colors.white.withValues(alpha: 0.16)])
-        : (dark
-            ? [Colors.white.withValues(alpha: 0.19), Colors.white.withValues(alpha: 0.11)]
-            : [Colors.white.withValues(alpha: 0.98), Colors.white.withValues(alpha: 0.88)]);
+    // only a whisper of tint: the pill is its own clear lens and rim resting
+    // over the slightly dimmed bar.
+    final Color? tint;
+    final List<Color>? solid;
+    if (c.glassEnabled) {
+      tint = dark
+          ? Colors.white.withValues(alpha: c.pureBlack ? 0.016 : 0.026)
+          : Colors.white.withValues(alpha: 0.18);
+      solid = null;
+    } else {
+      tint = null;
+      solid = dark
+          ? [Colors.white.withValues(alpha: 0.19), Colors.white.withValues(alpha: 0.11)]
+          : [Colors.white.withValues(alpha: 0.98), Colors.white.withValues(alpha: 0.88)];
+    }
     return AnimatedScale(
       // The pill swells slightly while it is being slid across the bar.
       scale: lifted ? 1.12 : 1.0,
       duration: const Duration(milliseconds: 170),
       curve: Curves.easeOutCubic,
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 90),
+        curve: Curves.easeOut,
+        transformAlignment: Alignment.center,
+        // Liquid stretch: stretches along the bar and thins a little as the
+        // drag speeds up, then eases back when it slows or lands.
+        transform: Matrix4.diagonal3Values(1 + 0.22 * stretch, 1 - 0.10 * stretch, 1),
         decoration: BoxDecoration(
           borderRadius: rr,
           boxShadow: [
@@ -303,20 +363,17 @@ class _SelectorPill extends StatelessWidget {
           // own refracting rim, so the selected tab reads as a second lens
           // resting on the bar.
           blur: 0,
-          zoom: 1.14,
-          refract: 15,
+          zoom: 1.16,
+          refract: 16,
           dispersion: 0.32,
           rim: 0.66,
           prism: 0.40,
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: rr,
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: fill,
-              ),
-              border: Border.all(color: Colors.white.withValues(alpha: dark ? 0.30 : 0.95), width: 1),
+              color: tint,
+              gradient: solid == null ? null : LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: solid),
+              border: Border.all(color: Colors.white.withValues(alpha: dark ? 0.26 : 0.92), width: 1),
             ),
             child: const SizedBox.expand(),
           ),

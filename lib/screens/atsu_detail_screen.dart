@@ -419,7 +419,6 @@ class _AtsuDetailScreenState extends State<AtsuDetailScreen> {
     return GlassPanel(
       margin: const EdgeInsets.only(bottom: 8),
       radius: 17,
-      blur: 14,
       padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
       onTap: _openingChapterId != null ? null : () => _openChapter(chapter),
       child: Row(

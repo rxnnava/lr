@@ -4,6 +4,7 @@ import '../core/scope.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../widgets/glass.dart';
+import 'epub_import.dart';
 import 'reader_screen.dart';
 
 class TextImportScreen extends StatefulWidget {
@@ -73,6 +74,9 @@ class _TextImportScreenState extends State<TextImportScreen> {
               title: 'Import text',
               subtitle: 'Paste a chapter, story or notes to read and listen',
               leading: GlassIconButton(icon: Icons.arrow_back_rounded, tooltip: 'Back', onPressed: () => Navigator.of(context).pop()),
+              actions: [
+                SoftButton(label: 'Import EPUB', icon: Icons.upload_file_rounded, onPressed: () => importEpubFile(context)),
+              ],
             ),
             Expanded(
               child: SingleChildScrollView(

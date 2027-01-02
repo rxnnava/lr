@@ -10,18 +10,34 @@ typedef Pronunciations = Map<String, String>;
 String normalizePronunciationKey(String raw) => normalizeWord(raw);
 
 /// Trimmed respelling with runs of whitespace collapsed to single spaces.
+/// Every other character is kept as written, so special characters - IPA
+/// letters ("/ˈrɛd/"), stress marks, diacritics, hyphens, apostrophes and
+/// symbols such as "&" or "%" - reach the voice intact.
 String cleanPronunciation(String raw) => raw.trim().replaceAll(RegExp(r'\s+'), ' ');
 
-/// Returns true when [raw] is one word (letters, digits, inner apostrophes)
-/// that can be used as a dictionary key.
+/// Returns true when [raw] is one word that can be used as a dictionary key:
+/// letters or digits from any script (including accents and IPA letters), with
+/// special characters that belong inside words such as "don't", "well-known",
+/// "R&B", "C++", "3.14" or "#hashtag". Two separate words are rejected.
 bool isValidPronunciationWord(String raw) {
   final t = raw.trim();
   if (t.isEmpty) return false;
   return wordSpans(t).length == 1 && normalizeWord(t).isNotEmpty;
 }
 
-/// Returns true when [raw] contains something a voice can actually say.
-bool isValidRespelling(String raw) => normalizeWord(raw).isNotEmpty;
+/// Symbols that a voice reads out as words ("&" -> and, "%" -> percent,
+/// "+" -> plus, "$" -> dollars). Other punctuation alone ("...") is not a
+/// respelling.
+final RegExp _speakableSymbolPattern = RegExp(r'[&+#@$€£¥%=×÷±°*/\\|^~<>]');
+
+/// Returns true when [raw] contains something a voice can actually say: a
+/// letter or digit from any script (including IPA symbols such as ə, ʃ, θ and
+/// ɛ) or a symbol that is read aloud. All special characters are preserved.
+bool isValidRespelling(String raw) {
+  final t = raw.trim();
+  if (t.isEmpty) return false;
+  return normalizeWord(t).isNotEmpty || _speakableSymbolPattern.hasMatch(t);
+}
 
 /// Normalized, cleaned dictionary with empty or unusable entries dropped.
 Pronunciations normalizePronunciations(Pronunciations raw) {

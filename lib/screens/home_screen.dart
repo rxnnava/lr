@@ -8,6 +8,7 @@ import '../theme.dart';
 import '../widgets/book_cover.dart';
 import '../widgets/glass.dart';
 import '../widgets/voice_picker.dart';
+import 'epub_import.dart';
 import 'reader_screen.dart';
 import 'text_import_screen.dart';
 
@@ -118,9 +119,14 @@ class HomeScreen extends StatelessWidget {
                 runSpacing: 9,
                 children: [
                   GradientButton(
-                    label: 'Import text',
-                    icon: Icons.add_rounded,
+                    label: 'Import EPUB',
+                    icon: Icons.upload_file_rounded,
                     compact: true,
+                    onPressed: () => importEpubFile(context),
+                  ),
+                  SoftButton(
+                    label: 'Import text',
+                    icon: Icons.edit_note_rounded,
                     onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const TextImportScreen())),
                   ),
                   SoftButton(label: 'Web', icon: Icons.public_rounded, onPressed: () => _goTab(context, app, 'web')),

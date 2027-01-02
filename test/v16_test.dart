@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:archive/archive.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -19,6 +20,7 @@ import 'package:lumen_reader/core/callum_tts.dart';
 import 'package:lumen_reader/core/chatterbox_tts.dart';
 import 'package:lumen_reader/core/edge_tts.dart';
 import 'package:lumen_reader/core/elevenlabs_api.dart';
+import 'package:lumen_reader/core/epub.dart';
 import 'package:lumen_reader/core/gradio_tts.dart';
 import 'package:lumen_reader/core/kitten_tts.dart';
 import 'package:lumen_reader/core/neutts_clones.dart';
@@ -31,7 +33,10 @@ import 'package:lumen_reader/core/wav_join.dart';
 import 'package:lumen_reader/core/word_timing.dart';
 import 'package:lumen_reader/main.dart';
 import 'package:lumen_reader/models.dart';
+import 'package:lumen_reader/screens/epub_import.dart';
+import 'package:lumen_reader/screens/library_screen.dart';
 import 'package:lumen_reader/screens/reader_screen.dart';
+import 'package:lumen_reader/screens/text_import_screen.dart';
 import 'package:lumen_reader/theme.dart';
 import 'package:lumen_reader/widgets/glass.dart';
 import 'package:lumen_reader/widgets/native_glass.dart';
@@ -66,6 +71,59 @@ Uint8List _wav(int samples, {int rate = 24000}) {
 }
 
 int _le32(Uint8List b, int off) => b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24);
+
+/// Builds a minimal EPUB 3 file tree as text entries. [chapters] are written
+/// under OEBPS/text unless an [href] (relative to OEBPS) is given.
+Map<String, String> _epubEntries({
+  String title = 'The Clockwork Garden',
+  String creator = 'Ada Lovelace',
+  String language = 'en',
+  List<({String id, String body, String? properties, String? href})> chapters = const [],
+  bool includeSpine = true,
+  bool includeContainer = true,
+  String opfPath = 'OEBPS/content.opf',
+}) {
+  final manifest = StringBuffer();
+  final spine = StringBuffer();
+  final entries = <String, String>{'mimetype': 'application/epub+zip'};
+  final baseDir = opfPath.contains('/') ? opfPath.substring(0, opfPath.lastIndexOf('/') + 1) : '';
+  for (final c in chapters) {
+    final href = c.href ?? 'text/${c.id}.xhtml';
+    final resolved = Uri.decodeFull('$baseDir$href');
+    entries[resolved] = '<?xml version="1.0" encoding="utf-8"?>'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>${c.id}</title><style>p{color:red}</style></head>'
+        '<body>${c.body}</body></html>';
+    manifest.write('<item id="${c.id}" href="$href" media-type="application/xhtml+xml"'
+        '${c.properties != null ? ' properties="${c.properties}"' : ''}/>');
+    if (includeSpine) spine.write('<itemref idref="${c.id}"/>');
+  }
+  if (includeContainer) {
+    entries['META-INF/container.xml'] = '<?xml version="1.0"?>'
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="$opfPath" media-type="application/oebps-package+xml"/></rootfiles></container>';
+  }
+  entries[opfPath] = '<?xml version="1.0" encoding="utf-8"?>'
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+      '<dc:identifier id="id">test-book</dc:identifier>'
+      '${title.isNotEmpty ? '<dc:title>$title</dc:title>' : ''}'
+      '${creator.isNotEmpty ? '<dc:creator>$creator</dc:creator>' : ''}'
+      '${language.isNotEmpty ? '<dc:language>$language</dc:language>' : ''}'
+      '</metadata><manifest>$manifest</manifest><spine>$spine</spine></package>';
+  return entries;
+}
+
+Uint8List _zipOf(Map<String, List<int>> files) {
+  final archive = Archive();
+  files.forEach((name, bytes) {
+    archive.addFile(ArchiveFile(name, bytes.length, bytes));
+  });
+  return Uint8List.fromList(ZipEncoder().encode(archive)!);
+}
+
+Uint8List _epubOf(Map<String, String> entries) => _zipOf({
+      for (final e in entries.entries) e.key: utf8.encode(e.value),
+    });
 
 const _gradioBase = 'https://kittenml-kittentts-demo.hf.space';
 
@@ -134,6 +192,25 @@ void main() {
       expect(wordIndexAtCut(spans, 100), 2);
       expect(normalizeWord("Don't,"), 'dont');
       expect(normalizeWord('Café!'), 'café');
+      expect(normalizeWord('  /ˈrɛd/ '), 'rɛd');
+      expect(normalizeWord('ðə'), 'ðə');
+    });
+
+    test('wordSpans keeps special characters inside words and numbers', () {
+      const text = "Well-known C++ and R&B fans use and/or #hashtags with 24/7 A.I. — really!";
+      final spans = wordSpans(text);
+      expect(
+        spans.map((s) => text.substring(s.start, s.end)).toList(),
+        ['Well-known', 'C++', 'and', 'R&B', 'fans', 'use', 'and/or', '#hashtags', 'with', '24/7', 'A.I', 'really'],
+      );
+      // Trailing punctuation still travels with the word it follows.
+      expect(text.substring(spans[0].start, spans[0].cutEnd), 'Well-known');
+      expect(text.substring(spans[1].start, spans[1].cutEnd), 'C++');
+      expect(text.substring(spans[9].start, spans[9].cutEnd), '24/7');
+      expect(text.substring(spans[10].start, spans[10].cutEnd), 'A.I.');
+      expect(text.substring(spans[11].start, spans[11].cutEnd), 'really!');
+      // A symbol with no word around it is still not a word.
+      expect(wordSpans(' + # @ '), isEmpty);
     });
 
     test('punctuation stays attached to its word in measured timelines', () {
@@ -862,7 +939,7 @@ void main() {
       expect(novel.displayAuthor, 'Atsumaru light novel');
     });
 
-    testWidgets('app is titled Athena and About shows version 1.7.0 (build 7)', (tester) async {
+    testWidgets('app is titled Athena and About shows version 1.8.0 (build 8)', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final controller = AppController();
       await controller.load();
@@ -880,13 +957,13 @@ void main() {
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
-        find.text('Version 1.7.0 (build 7)'),
+        find.text('Version 1.8.0 (build 8)'),
         300,
         scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first,
       );
       await tester.pumpAndSettle();
       expect(find.text('Athena'), findsWidgets);
-      expect(find.text('Version 1.7.0 (build 7)'), findsOneWidget);
+      expect(find.text('Version 1.8.0 (build 8)'), findsOneWidget);
 
       // LumenApp owns and disposes the controller it was given.
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1895,14 +1972,37 @@ void main() {
     test('normalizes entries, validates them and builds a stable signature', () {
       expect(normalizePronunciationKey('Read!'), 'read');
       expect(normalizePronunciationKey("Don't"), 'dont');
+      expect(normalizePronunciationKey('Café!'), 'café');
+      expect(normalizePronunciationKey('well-known'), 'wellknown');
+      expect(normalizePronunciationKey('R&B'), 'rb');
+      expect(normalizePronunciationKey('C++'), 'c');
       expect(cleanPronunciation('  EYE   ther  '), 'EYE ther');
+      expect(cleanPronunciation('  /ˈrɛd/  '), '/ˈrɛd/');
       expect(isValidPronunciationWord('read'), isTrue);
       expect(isValidPronunciationWord("don't"), isTrue);
+      expect(isValidPronunciationWord('well-known'), isTrue);
+      expect(isValidPronunciationWord('R&B'), isTrue);
+      expect(isValidPronunciationWord('C++'), isTrue);
+      expect(isValidPronunciationWord('#hashtag'), isTrue);
+      expect(isValidPronunciationWord('naïve'), isTrue);
+      expect(isValidPronunciationWord('ə'), isTrue);
       expect(isValidPronunciationWord('two words'), isFalse);
       expect(isValidPronunciationWord('   '), isFalse);
       expect(isValidPronunciationWord('...'), isFalse);
       expect(isValidRespelling('red'), isTrue);
+      // Special characters are kept, not stripped, and count as sayable.
       expect(isValidRespelling('  ... '), isFalse);
+      expect(isValidRespelling('/ˈrɛd/'), isTrue);
+      expect(isValidRespelling('ðə'), isTrue);
+      expect(isValidRespelling('ə'), isTrue);
+      expect(isValidRespelling('dʒɪf'), isTrue);
+      expect(isValidRespelling('EYE-ther'), isTrue);
+      expect(isValidRespelling('R&B'), isTrue);
+      expect(isValidRespelling('%'), isTrue);
+      expect(isValidRespelling('&'), isTrue);
+      expect(isValidRespelling('?!'), isFalse);
+      final special = normalizePronunciations({'GIF': ' /ˈdʒɪf/ ', 'ə': 'uh', 'R&B': 'R and B', 'symbol': '...'});
+      expect(special, {'gif': '/ˈdʒɪf/', 'ə': 'uh', 'rb': 'R and B'});
       // Keys normalize like the reader's word lookup; unusable respellings drop out.
       final norm = normalizePronunciations({'Read!': ' red ', '': 'x', 'bad two': 'y', 'gif': '...'});
       expect(norm, {'read': 'red', 'badtwo': 'y'});
@@ -1940,6 +2040,61 @@ void main() {
       expect(plain.hasReplacements, isFalse);
       expect(plain.displayCutForSpokenEnd(5), 5);
       expect(SpokenText.from('', {'read': 'red'}).spoken, '');
+    });
+
+    test('special characters in words and respellings reach the voice and still time', () {
+      final s = SpokenText.from(
+        'Read the R&B C++ guide.',
+        {'read': '/ˈrɛd/', 'the': 'ðə', 'rb': 'R and B', 'c': 'see plus plus'},
+      );
+      expect(s.spoken, '/ˈrɛd/ ðə R and B see plus plus guide.');
+      expect(s.hasReplacements, isTrue);
+      expect(s.displayCutForSpokenEnd(s.spoken.length), s.display.length);
+
+      const text = 'Read the R&B guide.';
+      final tl = WordTimeline.fromTimings(
+        text,
+        const [
+          WordTiming(startMs: 0, endMs: 200, text: '/ˈrɛd/'),
+          WordTiming(startMs: 200, endMs: 300, text: 'ðə'),
+          WordTiming(startMs: 300, endMs: 450, text: 'R'),
+          WordTiming(startMs: 450, endMs: 600, text: 'and'),
+          WordTiming(startMs: 600, endMs: 750, text: 'B'),
+          WordTiming(startMs: 750, endMs: 950, text: 'guide'),
+        ],
+        pronunciations: {'read': '/ˈrɛd/', 'the': 'ðə', 'rb': 'R and B'},
+      )!;
+      expect(tl.measured, isTrue);
+      expect(tl.cutChars, [4, 8, 12, 19]);
+      expect(tl.startMs, [0, 200, 300, 750]);
+      expect(tl.endMs, [200, 300, 750, 950]);
+      expect(tl.charsAtMs(300), 12);
+
+      // Accented and symbol-bearing written words match their normalized keys.
+      final accented = SpokenText.from('A café for C++ fans.', {'café': 'ka-FAY', 'c': 'see plus plus'});
+      expect(accented.spoken, 'A ka-FAY for see plus plus fans.');
+    });
+
+    test('pronunciation entries with special characters save and reload unchanged', () async {
+      final app = AppController();
+      await app.load();
+      expect(app.setPronunciation('R&B', '  /ɑːr & biː/ '), isTrue);
+      expect(app.setPronunciation('Read', '/ˈrɛd/'), isTrue);
+      expect(app.setPronunciation('the', 'ðə'), isTrue);
+      expect(app.setPronunciation('C++', 'see plus plus'), isTrue);
+      expect(app.setPronunciation('symbol', '%'), isTrue);
+      expect(app.setPronunciation('read', '...'), isFalse);
+      expect(app.setPronunciation('two words', 'x'), isFalse);
+      expect(app.pronunciations, {
+        'rb': '/ɑːr & biː/',
+        'read': '/ˈrɛd/',
+        'the': 'ðə',
+        'c': 'see plus plus',
+        'symbol': '%',
+      });
+      final again = AppController();
+      await again.load();
+      expect(again.pronunciations, app.pronunciations);
     });
 
     test('pronunciation entries validate, persist across reloads and clear', () async {
@@ -2063,6 +2218,253 @@ void main() {
       final plain2 = WordTimeline.estimate(pair2, 1000);
       final longer = WordTimeline.estimate(pair2, 1000, pronunciations: {'either': 'EYE ther'});
       expect(longer.startMs[1], greaterThan(plain2.startMs[1]));
+    });
+  });
+
+  group('EPUB import', () {
+    test('reads metadata, spine order and chapter paragraphs', () {
+      final bytes = _epubOf(_epubEntries(chapters: const [
+        (id: 'cover', body: '<div><img src="../cover.jpg" alt="Cover"/></div>', properties: null, href: null),
+        (id: 'nav', body: '<nav><ol><li><a href="text/c1.xhtml">One</a></li></ol></nav>', properties: 'nav', href: 'nav.xhtml'),
+        (id: 'c1', body: '<h1>Chapter One</h1><p>Hello&nbsp;world &amp; friends.</p><p>Second <em>line</em> with <span>style</span>.<script>alert("x")</script></p>', properties: null, href: null),
+        (id: 'c2', body: '<p>Line one.<br/>Line two.</p><blockquote><p>A quote.</p></blockquote><ul><li>First item</li><li>Second item</li></ul>', properties: null, href: null),
+      ]));
+      final book = parseEpub(bytes, fileName: 'garden.epub');
+      expect(book.title, 'The Clockwork Garden');
+      expect(book.author, 'Ada Lovelace');
+      expect(book.language, 'en');
+      expect(book.chapterCount, 2);
+      expect(book.paragraphs, [
+        'Chapter One',
+        'Hello world & friends.',
+        'Second line with style.',
+        'Line one.',
+        'Line two.',
+        'A quote.',
+        'First item',
+        'Second item',
+      ]);
+    });
+
+    test('falls back to manifest order, the file name and percent-encoded hrefs', () {
+      final bytes = _epubOf(_epubEntries(
+        title: '',
+        creator: '',
+        language: '',
+        includeSpine: false,
+        chapters: const [
+          (id: 'one', body: '<p>First &amp; best.</p>', properties: null, href: 'text/chapter%20one.xhtml'),
+          (id: 'two', body: '<p>Second.</p>', properties: null, href: null),
+        ],
+      ));
+      final book = parseEpub(bytes, fileName: 'my-book.epub');
+      expect(book.title, 'my-book');
+      expect(book.author, '');
+      expect(book.language, '');
+      expect(book.paragraphs, ['First & best.', 'Second.']);
+      expect(book.chapterCount, 2);
+    });
+
+    test('finds the package file without a container record', () {
+      final bytes = _epubOf(_epubEntries(
+        includeContainer: false,
+        chapters: const [
+          (id: 'one', body: '<p>Found.</p>', properties: null, href: null),
+        ],
+      ));
+      final book = parseEpub(bytes);
+      expect(book.title, 'The Clockwork Garden');
+      expect(book.paragraphs, ['Found.']);
+    });
+
+    test('reports helpful errors for damaged, DRM and textless EPUBs', () {
+      String messageOf(Uint8List bytes) {
+        try {
+          parseEpub(bytes);
+          fail('expected an EpubException');
+        } on EpubException catch (e) {
+          return e.message;
+        }
+      }
+
+      expect(messageOf(Uint8List(0)), 'That EPUB file is empty.');
+      expect(messageOf(Uint8List.fromList(utf8.encode('not an epub'))), contains('could not be opened as an EPUB'));
+      expect(messageOf(_epubOf({'mimetype': 'application/epub+zip'})), 'This EPUB is missing its package file, so it cannot be read.');
+      final silent = _epubOf(_epubEntries(chapters: const [
+        (id: 'art', body: '<div><img src="art.jpg"/></div>', properties: null, href: null),
+      ]));
+      expect(messageOf(silent), 'No readable text was found in this EPUB.');
+
+      final drm = _epubEntries(chapters: const [
+        (id: 'c1', body: '<p>Secret.</p>', properties: null, href: null),
+      ]);
+      drm['META-INF/encryption.xml'] = '<?xml version="1.0"?>'
+          '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#">'
+          '<enc:EncryptedData><enc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/>'
+          '<enc:CipherData><enc:CipherReference URI="OEBPS/text/c1.xhtml"/></enc:CipherData></enc:EncryptedData></encryption>';
+      expect(messageOf(_epubOf(drm)), 'This EPUB is copy-protected (DRM) and cannot be imported.');
+
+      // Font obfuscation alone is not DRM: the book text is still readable.
+      final fonts = _epubEntries(chapters: const [
+        (id: 'c1', body: '<p>Readable.</p>', properties: null, href: null),
+      ]);
+      fonts['META-INF/encryption.xml'] = '<?xml version="1.0"?>'
+          '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#">'
+          '<enc:EncryptedData><enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>'
+          '<enc:CipherData><enc:CipherReference URI="OEBPS/fonts/a.otf"/></enc:CipherData></enc:EncryptedData></encryption>';
+      expect(parseEpub(_epubOf(fonts)).paragraphs, ['Readable.']);
+    });
+
+    test('decodes legacy single-byte chapters instead of garbling them', () {
+      final entries = _epubEntries(chapters: const [
+        (id: 'c1', body: '<p>placeholder</p>', properties: null, href: null),
+      ]);
+      final files = <String, List<int>>{
+        for (final e in entries.entries) e.key: utf8.encode(e.value),
+      };
+      files['OEBPS/text/c1.xhtml'] = latin1.encode('<html><body><p>Café naïve résumé.</p></body></html>');
+      final book = parseEpub(_zipOf(files));
+      expect(book.paragraphs, ['Café naïve résumé.']);
+    });
+
+    testWidgets('importEpubFile saves the book to the Library and opens the reader', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      final playback = PlaybackController(enableAudio: false);
+      final bytes = _epubOf(_epubEntries(chapters: const [
+        (id: 'c1', body: '<p>First paragraph.</p><p>Second paragraph.</p>', properties: null, href: null),
+      ]));
+
+      await tester.pumpWidget(AnimatedBuilder(
+        animation: Listenable.merge([controller, playback]),
+        builder: (_, _) => LumenScope(
+          app: controller,
+          playback: playback,
+          child: MaterialApp(
+            theme: buildLumenTheme(Brightness.light),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => Center(
+                  child: TextButton(
+                    onPressed: () => importEpubFile(context, picker: () async => EpubPick('garden.epub', bytes)),
+                    child: const Text('Pick EPUB'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pick EPUB'));
+      await tester.pumpAndSettle();
+
+      expect(controller.libraryBooks, hasLength(1));
+      final book = controller.libraryBooks.single;
+      expect(book.title, 'The Clockwork Garden');
+      expect(book.author, 'Ada Lovelace');
+      expect(book.source, BookSource.epub);
+      expect(book.displayAuthor, 'Ada Lovelace');
+      expect(book.inLibrary, isTrue);
+      expect(book.paragraphs, ['First paragraph.', 'Second paragraph.']);
+      expect(find.byType(ReaderScreen), findsOneWidget);
+      expect(find.textContaining('Imported The Clockwork Garden'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      controller.dispose();
+      playback.dispose();
+    });
+
+    testWidgets('importEpubFile explains a broken file and stays put', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      final playback = PlaybackController(enableAudio: false);
+
+      await tester.pumpWidget(AnimatedBuilder(
+        animation: Listenable.merge([controller, playback]),
+        builder: (_, _) => LumenScope(
+          app: controller,
+          playback: playback,
+          child: MaterialApp(
+            theme: buildLumenTheme(Brightness.light),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => Center(
+                  child: TextButton(
+                    onPressed: () => importEpubFile(
+                      context,
+                      picker: () async => EpubPick('broken.epub', Uint8List.fromList(utf8.encode('not an epub'))),
+                    ),
+                    child: const Text('Pick broken'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pick broken'));
+      await tester.pumpAndSettle();
+
+      expect(controller.libraryBooks, isEmpty);
+      expect(find.byType(ReaderScreen), findsNothing);
+      expect(find.textContaining('could not be opened as an EPUB'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      controller.dispose();
+      playback.dispose();
+    });
+
+    testWidgets('Library offers EPUB import, opens text import and tags EPUB books', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      final playback = PlaybackController(enableAudio: false);
+
+      await tester.pumpWidget(AnimatedBuilder(
+        animation: Listenable.merge([controller, playback]),
+        builder: (_, _) => LumenScope(
+          app: controller,
+          playback: playback,
+          child: MaterialApp(
+            theme: buildLumenTheme(Brightness.light),
+            home: Scaffold(body: LibraryScreen(onOpenSettings: () {}, onNavigate: (_) {})),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Your Library is empty'), findsOneWidget);
+      expect(find.text('Import EPUB'), findsOneWidget);
+      expect(find.text('Import text'), findsOneWidget);
+      expect(find.byTooltip('Import book'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Import book'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose an .epub book from Files'), findsOneWidget);
+      expect(find.text('Paste or type a chapter, story or notes'), findsOneWidget);
+      await tester.tap(find.text('Import text').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextImportScreen), findsOneWidget);
+
+      Navigator.of(tester.element(find.byType(TextImportScreen))).pop();
+      await tester.pumpAndSettle();
+      controller.addEpubBook(const EpubBook(title: 'Garden', author: 'Ada', paragraphs: ['A.', 'B.']));
+      await tester.pumpAndSettle();
+      expect(find.text('Your Library is empty'), findsNothing);
+      expect(find.text('EPUB'), findsOneWidget);
+      expect(find.text('Ada'), findsOneWidget);
+      expect(find.text('Garden'), findsWidgets);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      controller.dispose();
+      playback.dispose();
     });
   });
 
@@ -2798,6 +3200,63 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.pronunciations, isEmpty);
       expect(find.textContaining('No words yet.'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 800));
+      controller.dispose();
+      playback.dispose();
+    });
+
+    testWidgets('pronunciation sheet keeps special characters in words and respellings', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController();
+      await controller.load();
+      controller.setReaderTheme('pureDark');
+      final playback = PlaybackController(enableAudio: false);
+      controller.addAndOpen(_book('pr4', paragraphs: const ['Read the R&B C++ guide.']));
+
+      await tester.pumpWidget(AnimatedBuilder(
+        animation: Listenable.merge([controller, playback]),
+        builder: (_, _) => LumenScope(
+          app: controller,
+          playback: playback,
+          child: MaterialApp(theme: buildLumenTheme(Brightness.light), home: const ReaderScreen(bookId: 'pr4')),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Pronunciation guide'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-word')), 'R&B');
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-say')), ' /ˈɑːr & biː/ ');
+      await tester.tap(find.text('Save pronunciation'));
+      await tester.pumpAndSettle();
+      expect(controller.pronunciations, {'rb': '/ˈɑːr & biː/'});
+      expect(find.byTooltip('Remove pronunciation for rb'), findsOneWidget);
+
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-word')), 'C++');
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-say')), 'see plus plus');
+      await tester.tap(find.text('Save pronunciation'));
+      await tester.pumpAndSettle();
+      expect(controller.pronunciations['c'], 'see plus plus');
+
+      // A symbol-only respelling that a voice reads out is accepted too.
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-word')), 'symbol');
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-say')), '%');
+      await tester.tap(find.text('Save pronunciation'));
+      await tester.pumpAndSettle();
+      expect(controller.pronunciations['symbol'], '%');
+
+      // Punctuation alone is still refused.
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-word')), 'read');
+      await tester.enterText(find.byKey(const ValueKey('pronunciation-say')), '...');
+      await tester.tap(find.text('Save pronunciation'));
+      await tester.pump();
+      expect(controller.pronunciations.containsKey('read'), isFalse);
+      expect(find.textContaining('Type how it should sound'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Close').last);
       await tester.pumpAndSettle();

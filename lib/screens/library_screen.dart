@@ -6,6 +6,7 @@ import '../models.dart';
 import '../theme.dart';
 import '../widgets/book_cover.dart';
 import '../widgets/glass.dart';
+import 'epub_import.dart';
 import 'reader_screen.dart';
 import 'text_import_screen.dart';
 
@@ -41,6 +42,49 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('The ${tabLabel(id)} tab is hidden. Turn it back on in Settings › Tabs.')),
       );
+    }
+  }
+
+  Future<void> _showImportOptions() async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) {
+        final c = sheetContext.lc;
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  leading: Icon(Icons.edit_note_rounded, color: c.accent),
+                  title: Text('Import text', style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
+                  subtitle: Text('Paste or type a chapter, story or notes', style: TextStyle(fontSize: 12, color: c.subtext)),
+                  onTap: () => Navigator.of(sheetContext).pop('text'),
+                ),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  leading: Icon(Icons.upload_file_rounded, color: c.accent),
+                  title: Text('Import EPUB', style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
+                  subtitle: Text('Choose an .epub book from Files', style: TextStyle(fontSize: 12, color: c.subtext)),
+                  onTap: () => Navigator.of(sheetContext).pop('epub'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    if (action == 'text') {
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const TextImportScreen()));
+    } else if (action == 'epub') {
+      await importEpubFile(context);
     }
   }
 
@@ -161,7 +205,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ScreenHeader(
             title: 'Library',
             subtitle: all.isEmpty ? 'Books you keep live here' : '${all.length} kept · tap a cover to read',
-            actions: [GlassIconButton(icon: Icons.settings_rounded, tooltip: 'Settings', onPressed: widget.onOpenSettings)],
+            actions: [
+              GlassIconButton(icon: Icons.add_rounded, tooltip: 'Import book', onPressed: _showImportOptions),
+              const SizedBox(width: 6),
+              GlassIconButton(icon: Icons.settings_rounded, tooltip: 'Settings', onPressed: widget.onOpenSettings),
+            ],
           ),
           if (all.isNotEmpty) ...[
             Padding(
@@ -211,12 +259,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ? EmptyState(
                     icon: Icons.collections_bookmark_rounded,
                     title: 'Your Library is empty',
-                    message: 'Open any book, web article or Atsu chapter and tap the bookmark in the reader to keep it here. Removing a book never deletes it from Recents.',
+                    message: 'Import an EPUB or some text, or open a web article or Atsu chapter and tap the bookmark in the reader to keep it here. Removing a book never deletes it from Recents.',
                     actions: [
                       GradientButton(
-                        label: 'Import text',
-                        icon: Icons.add_rounded,
+                        label: 'Import EPUB',
+                        icon: Icons.upload_file_rounded,
                         compact: true,
+                        onPressed: () => importEpubFile(context),
+                      ),
+                      SoftButton(
+                        label: 'Import text',
+                        icon: Icons.edit_note_rounded,
                         onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const TextImportScreen())),
                       ),
                       SoftButton(label: 'Browse Atsu', icon: Icons.menu_book_rounded, onPressed: () => _goTab(context, app, 'atsu')),
@@ -289,6 +342,8 @@ class _LibraryCard extends StatelessWidget {
                 ),
                 if (book.source == BookSource.atsuNovel)
                   const Positioned(left: 8, top: 8, child: GlassTag(text: 'Atsu', color: Colors.white)),
+                if (book.source == BookSource.epub)
+                  const Positioned(left: 8, top: 8, child: GlassTag(text: 'EPUB', color: Colors.white)),
               ],
             ),
           ),

@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-enum BookSource { text, web, atsuNovel }
+enum BookSource { text, web, atsuNovel, epub }
 
 class ChapterRef {
   final String id;
@@ -101,6 +101,7 @@ class Book {
     if (author.trim().isNotEmpty) return author.trim();
     if (source == BookSource.atsuNovel) return 'Atsumaru light novel';
     if (source == BookSource.web && siteName.isNotEmpty) return siteName;
+    if (source == BookSource.epub) return 'Imported EPUB';
     return source == BookSource.text ? 'Imported text' : 'Athena';
   }
 

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models.dart';
+import 'epub.dart';
 import 'neutts_clones.dart';
 import 'neutts_tts.dart';
 import 'pronunciation.dart';
@@ -976,8 +977,11 @@ class AppController extends ChangeNotifier {
   }
 
   /// Adds or replaces a pronunciation: every whole word matching [word]
-  /// (ignoring case and punctuation) is sent to the voice as [respelling].
-  /// Returns false when the word or respelling is empty or not a single word.
+  /// (ignoring case and punctuation, keeping letters from any script) is sent
+  /// to the voice as [respelling]. Special characters in [respelling] (IPA
+  /// symbols, stress marks, hyphens, "&", "%" and so on) are kept as written.
+  /// Returns false when the word is not a single word or the respelling has
+  /// nothing a voice can say.
   bool setPronunciation(String word, String respelling) {
     if (!isValidPronunciationWord(word)) return false;
     final value = cleanPronunciation(respelling);
@@ -1116,6 +1120,21 @@ class AppController extends ChangeNotifier {
 
   /// Adds a freshly imported/opened document (not yet in Library by default).
   Book addAndOpen(Book book) {
+    return putBook(book, makeRecent: true);
+  }
+
+  /// Saves an imported EPUB as a book and keeps it in the Library straight
+  /// away, so the reader can find it again after closing the reader.
+  Book addEpubBook(EpubBook epub) {
+    final title = epub.title.trim().isEmpty ? 'Imported EPUB' : epub.title.trim();
+    final book = Book(
+      id: 'epub-${DateTime.now().microsecondsSinceEpoch}',
+      title: title,
+      author: epub.author.trim(),
+      source: BookSource.epub,
+      paragraphs: List<String>.from(epub.paragraphs),
+      inLibrary: true,
+    );
     return putBook(book, makeRecent: true);
   }
 

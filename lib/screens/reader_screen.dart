@@ -1026,7 +1026,7 @@ class _PronunciationSheetState extends State<_PronunciationSheet> {
       return;
     }
     if (!isValidRespelling(say)) {
-      setState(() => _error = 'Type how it should sound, like red or jif.');
+      setState(() => _error = 'Type how it should sound, like red, jif or /ˈrɛd/.');
       return;
     }
     if (!app.setPronunciation(word, say)) {
@@ -1079,7 +1079,7 @@ class _PronunciationSheetState extends State<_PronunciationSheet> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                   child: Text(
-                    'Choose how a word is said. Write the word, then how it should sound: read -> red, either -> EYE-ther, GIF -> jif. It applies to new speech, and the text on the page stays exactly as written.',
+                    'Choose how a word is said. Write the word, then how it should sound: read -> red, either -> EYE-ther, GIF -> jif. Special characters are kept as written, so respellings like /ˈrɛd/, ə or R&B work too. It applies to new speech, and the text on the page stays exactly as written.',
                     style: TextStyle(fontSize: 12.5, height: 1.4, color: p.muted),
                   ),
                 ),
@@ -1093,11 +1093,13 @@ class _PronunciationSheetState extends State<_PronunciationSheet> {
                           key: const ValueKey('pronunciation-word'),
                           controller: _word,
                           textInputAction: TextInputAction.next,
+                          autocorrect: false,
+                          enableSuggestions: false,
                           onSubmitted: (_) => _save(),
                           style: TextStyle(color: p.text, fontSize: 14),
                           decoration: InputDecoration(
                             labelText: 'Word',
-                            hintText: 'read',
+                            hintText: 'read or C++',
                             labelStyle: TextStyle(color: p.muted),
                             hintStyle: TextStyle(color: p.muted.withValues(alpha: 0.6)),
                             isDense: true,
@@ -1110,11 +1112,13 @@ class _PronunciationSheetState extends State<_PronunciationSheet> {
                           key: const ValueKey('pronunciation-say'),
                           controller: _say,
                           textInputAction: TextInputAction.done,
+                          autocorrect: false,
+                          enableSuggestions: false,
                           onSubmitted: (_) => _save(),
                           style: TextStyle(color: p.text, fontSize: 14),
                           decoration: InputDecoration(
                             labelText: 'Say it as',
-                            hintText: 'red',
+                            hintText: 'red or /ˈrɛd/',
                             labelStyle: TextStyle(color: p.muted),
                             hintStyle: TextStyle(color: p.muted.withValues(alpha: 0.6)),
                             isDense: true,

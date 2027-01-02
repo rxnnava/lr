@@ -1,8 +1,9 @@
 # Athena
 
-Athena is a calm Flutter reader app for iOS: read websites, light novels and any
-text as spoken audio with natural voices. The app is built unsigned from this
-repository by GitHub Actions (or on any Mac with Xcode).
+Athena is a calm Flutter reader app for iOS: import EPUB books or your own
+text, read websites and light novels, and listen as spoken audio with natural
+voices. The app is built unsigned from this repository by GitHub Actions (or on
+any Mac with Xcode).
 
 ## What is in here
 
@@ -18,6 +19,24 @@ repository by GitHub Actions (or on any Mac with Xcode).
 - `scripts/pack_source_zip.py` - refreshes `source.zip`, the archive the
   GitHub Actions workflow builds from.
 - `test/` - Flutter widget and unit tests.
+
+## Importing books
+
+- **EPUB**: In Library, tap the **+** button and choose **Import EPUB** (or use
+  the **Import EPUB** button on an empty Library or Home screen), then pick an
+  `.epub` file from Files. Athena reads the title, author and language from the
+  book's metadata, follows the EPUB reading order and turns the chapters into
+  paragraphs the reader and voices can use. Headings, paragraphs and list items
+  each become a paragraph; scripts, styles, the table of contents and images
+  are skipped. The book is saved to the Library and opens in the reader right
+  away. Files up to 150 MB are accepted. Copy-protected EPUBs (Adobe ADEPT,
+  Readium LCP and similar) are refused with a clear message; EPUBs whose fonts
+  are only obfuscated still import normally.
+- **Plain text**: In Library, tap **+** and choose **Import text** (or
+  **Import text** on an empty screen) to paste or type a chapter, story or
+  notes. The text import screen also has an **Import EPUB** shortcut.
+- Imported books are stored on this device alongside everything else in the
+  Library and Recents.
 
 ## Liquid Glass
 
@@ -107,10 +126,14 @@ no gloss painted over the glass; it stays colour-neutral over any background.
   mid-paragraph; otherwise the run is reloaded from that word.
 - **Pronunciation guide**: the spellcheck button in the reader toolbar opens
   a sheet where any word can be given a respelling (for example read -> red,
-  either -> EYE-ther, GIF -> jif). Entries are stored on the device and sent
-  to the chosen voice in place of the written word; the page, highlight and
-  progress always stay on the original text. Changing the guide starts fresh
-  audio for the affected paragraphs.
+  either -> EYE-ther, GIF -> jif). Special characters are kept exactly as
+  typed: IPA letters and stress marks (`/ˈrɛd/`, `ə`, `ð`, `dʒɪf`), hyphens and
+  apostrophes, and symbols a voice reads aloud (`%`, `&`, `+`) all work, and
+  so do words that contain them (`well-known`, `R&B`, `C++`, `#hashtag`,
+  `3.14`, accented words such as `café`). Entries are stored on the device and
+  sent to the chosen voice in place of the written word; the page, highlight
+  and progress always stay on the original text. Changing the guide starts
+  fresh audio for the affected paragraphs.
 - Read-aloud with the cloud voices loads the paragraphs as **one audio
   playlist** instead of one clip at a time: the current paragraph and the
   prepared lookahead (up to six more) go into the player together, and each
@@ -145,7 +168,7 @@ Then:
    workflow on `main`.
 2. When it finishes, download the `Lumen-Reader-unsigned-IPA` artifact; the
    file inside is `Athena-<version>-unsigned.ipa` (currently
-   `Athena-1.7.0-unsigned.ipa`). It is unsigned, so install it with a
+   `Athena-1.8.0-unsigned.ipa`). It is unsigned, so install it with a
    sideloading tool such as Sideloadly or AltStore.
 
 Once the workflow is allowed to be edited (it needs the `workflow` permission

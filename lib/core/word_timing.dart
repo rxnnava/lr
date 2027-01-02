@@ -26,10 +26,35 @@ class WordSpan {
   int get length => end - start;
 }
 
-// Words are letters/digits with inner apostrophes, or numbers that use a
+// Letters and digits from every script the reader is likely to meet: Latin
+// (including accented letters), IPA, Greek, Cyrillic, Hebrew, Arabic, Indic
+// and Southeast Asian scripts, kana, CJK and Hangul. Combining marks are
+// included so decomposed accents stay inside the word. Whitespace, symbols and
+// punctuation are deliberately left out.
+const String _wordLetterClass = r'A-Za-z0-9\u00C0-\u02AF\u0300-\u036F\u0370-\u052F'
+    r'\u0530-\u058F\u0590-\u06FF\u0900-\u0E7F\u10A0-\u10FF\u1E00-\u1FFF'
+    r'\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF';
+
+// Joiners that may sit inside a word: apostrophes, hyphens, dots in
+// abbreviations, ampersands, slashes and underscores. They only stay in the
+// word when another letter or digit follows, so trailing punctuation still
+// belongs to the word's cut.
+const String _wordJoiners = "'\u2019\\-\u2010\u2011.&/_";
+
+// Words are letters/digits with inner joiners ("well-known", "don't", "A.I.",
+// "R&B", "and/or", "snake_case"), hashtags and handles ("#hashtag", "@user"),
+// tech names with trailing plus/hash ("C++", "C#", "F#"), or numbers that use a
 // decimal point or thousands separator ("3.14", "1,000"); keeping those
-// together means the highlight never splits a number between its digits.
-final RegExp _wordPattern = RegExp(r"(?:[0-9]+(?:[.,][0-9]+)+|[A-Za-z0-9\u00C0-\u024F]+(?:['\u2019][A-Za-z0-9\u00C0-\u024F]+)*)");
+// together means highlights and pronunciation keys never split a word, number
+// or abbreviation.
+final RegExp _wordPattern = RegExp(
+  "(?:[0-9]+(?:[.,][0-9]+)+"
+  "|[#@][$_wordLetterClass](?:[$_wordLetterClass]|[$_wordJoiners](?=[$_wordLetterClass]))*"
+  "|[A-Za-z0-9]+[+#]+(?![+#]|[$_wordLetterClass])"
+  "|[$_wordLetterClass](?:[$_wordLetterClass]|[$_wordJoiners](?=[$_wordLetterClass]))*)",
+);
+final RegExp _wordTokenPattern = RegExp('[$_wordLetterClass]+');
+final RegExp _notWordLetterPattern = RegExp('[^$_wordLetterClass]');
 final RegExp _digitsPattern = RegExp(r'^[0-9]+$');
 final RegExp _numberPattern = RegExp(r'^[0-9]+(?:[.,][0-9]+)*$');
 final RegExp _acronymPattern = RegExp(r'^[A-Z]{2,}$');
@@ -144,7 +169,10 @@ int wordStartAtChar(String text, int char, {List<WordSpan>? spans}) {
   return i < 0 ? 0 : list[i].start;
 }
 
-String normalizeWord(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\u00C0-\u024F]'), '');
+/// Lower-cases [s] and keeps only letters, digits and combining marks from any
+/// script. Apostrophes, hyphens, dots, stress marks and other punctuation are
+/// dropped so "Don't", "well-known" and "well known" keys compare alike.
+String normalizeWord(String s) => s.toLowerCase().replaceAll(_notWordLetterPattern, '');
 
 /// One word timing reported by a speech service (Edge Neural WordBoundary).
 class WordTiming {
@@ -247,10 +275,9 @@ class WordTimeline {
     final partNorm = <String>[];
     final partStart = <int>[];
     final partEnd = <int>[];
-    final wordPattern = RegExp(r"[A-Za-z0-9\u00C0-\u024F]+");
     for (final t in timings) {
       final raw = t.text.trim();
-      final parts = raw.isEmpty ? const <String>[] : wordPattern.allMatches(raw).map((m) => normalizeWord(m.group(0)!)).where((s) => s.isNotEmpty).toList();
+      final parts = raw.isEmpty ? const <String>[] : _wordTokenPattern.allMatches(raw).map((m) => normalizeWord(m.group(0)!)).where((s) => s.isNotEmpty).toList();
       if (parts.isEmpty) continue;
       final dur = t.endMs - t.startMs;
       for (var i = 0; i < parts.length; i++) {
@@ -274,7 +301,8 @@ class WordTimeline {
       final key = normalizeWord(displayWord);
       final replacement = pron[key];
       // A respelled word has to match the respelling the voice was given;
-      // otherwise it matches itself, exactly as written.
+      // otherwise it matches itself, exactly as written. Stress marks and
+      // other IPA symbols are dropped by normalizeWord, leaving the sounds.
       final target = replacement != null ? normalizeWord(replacement) : key;
       if (target.isEmpty) continue;
       var foundFrom = -1;

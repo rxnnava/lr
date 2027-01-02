@@ -762,7 +762,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('Athena', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: c.text)),
-                    Text('Version 1.7.0 (build 7)', style: TextStyle(fontSize: 12, color: c.subtext)),
+                    Text('Version 1.8.0 (build 8)', style: TextStyle(fontSize: 12, color: c.subtext)),
                   ],
                 ),
               ),

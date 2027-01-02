@@ -42,11 +42,11 @@ class AuroraBackground extends StatelessWidget {
 }
 
 /// Neutral translucent fill, shared by every glass surface. Kept light enough
-/// that the backdrop behind the glass stays clearly visible through it, with
-/// the refraction and prismatic rim doing the heavy lifting. Dark modes use a
-/// barely-there white tint so the backdrop still bleeds through; light modes
-/// rely on a soft white veil. The two stops differ only slightly, so the tint
-/// reads as a quiet wash instead of painted shading.
+/// that the backdrop behind the glass stays clearly visible through it, while
+/// the frost, restrained refraction and neutral specular rim do the work. Dark
+/// modes use a barely-there white tint so the backdrop still bleeds through;
+/// light modes rely on a soft white veil. The two stops differ only slightly,
+/// so the tint reads as a quiet wash instead of painted shading.
 List<Color> _glassFill(LumenColors c) {
   if (c.isDark) {
     return c.pureBlack
@@ -60,19 +60,20 @@ List<Color> _glassFill(LumenColors c) {
 /// device pixels turns the backdrop into fog that hides the refraction, so the
 /// shader only receives a light frost (and none at all for surfaces that pass
 /// a blur of zero) and the magnification and bend do the work.
-const double _kShaderBlurScale = 0.085;
+const double _kShaderBlurScale = 0.12;
 
 /// Backdrop blur used by the plain Gaussian fallback (when Impeller shader
 /// filters are unavailable, e.g. in widget tests).
 const double _kFallbackBlurScale = 0.5;
 
-/// Liquid Glass: a clipped backdrop that is frosted and refracted by
-/// `shaders/liquid_glass.frag` when Impeller shader filters are available.
-/// The shader frosts the backdrop and boosts its saturation ([saturate]),
-/// magnifies it around the slab's centre ([zoom]) and bends it towards the
-/// rounded edges (a wide lensed rim with per-channel dispersion, an organic
-/// noise wobble ([turbulence]), a green / purple prismatic glow and a fine lit
-/// inner rim). A [blur] of zero gives completely clear, unfrosted glass; any
+/// Liquid Glass: a clipped backdrop that is softly frosted and gently
+/// refracted by `shaders/liquid_glass.frag` when Impeller shader filters are
+/// available. The shader frosts the backdrop, keeps its saturation close to
+/// natural ([saturate]), magnifies it only slightly around the slab's centre
+/// ([zoom]) and bends it towards the rounded edges (a thin lensed rim with
+/// restrained dispersion, an organic noise wobble ([turbulence]), a neutral
+/// white specular highlight and a fine lit inner rim). There is no coloured
+/// prism and no rainbow. A [blur] of zero gives completely clear glass; any
 /// positive value adds a soft frost. Every other backend, and widget tests,
 /// fall back to a Gaussian blur composed with a saturation colour matrix (and
 /// to plain clear glass when [blur] is zero). When Liquid Glass is switched
@@ -86,44 +87,42 @@ class LiquidGlass extends StatefulWidget {
   final double dispersion;
   final double rim;
 
-  /// Strength of the green (lit edge) / purple (opposite edge) prismatic glow.
+  /// Strength of the neutral white specular highlight on the lit edge. It is
+  /// never coloured: the glass stays neutral grey like Apple's Liquid Glass.
   final double prism;
 
   /// How much the backdrop behind the glass is magnified, as a lens would.
-  /// 1.0 leaves it at actual size; 1.04 makes it 4% larger. Kept small on
-  /// purpose (1.02-1.07): the glass should look like a calm clear slab, not a
-  /// strong magnifying glass. Ignored on the blur fallback used when shader
-  /// filters are unavailable.
+  /// 1.0 leaves it at actual size; 1.02 makes it 2% larger. Kept very small on
+  /// purpose (1.01-1.04): the glass should read as a calm translucent slab,
+  /// not a strong magnifying glass. Ignored on the blur fallback used when
+  /// shader filters are unavailable.
   final double zoom;
 
-  /// Backdrop colour saturation (the `saturate(180%)` of CSS glass): 1.0
-  /// leaves colours untouched, 1.8 boosts them by 80% so they bleed through
-  /// the glass richly.
+  /// Backdrop colour saturation: 1.0 leaves colours untouched. Defaults to a
+  /// restrained 1.12 so colours behind the glass stay true instead of neon.
   final double saturate;
 
   /// 0..1 strength of the smooth noise that wobbles the refracting rim, so
   /// background elements bend organically near the border instead of along a
-  /// perfectly straight outline.
+  /// perfectly straight outline. Kept low (about 0.1) for a calm surface.
   final double turbulence;
 
-  /// 0..1 strength of the optional spectral hairline on the outline. Zero
-  /// (the default, and what every surface including the moving selector drop
-  /// uses) keeps only the quiet chromatic fringe and green / purple prism;
-  /// a small non-zero value adds a thin split-colour hairline, never a band.
+  /// Deprecated and ignored: the glass never adds a rainbow or spectral
+  /// hairline. Kept only so older call sites still compile.
   final double rainbow;
 
   const LiquidGlass({
     super.key,
     required this.child,
     this.radius = 20,
-    this.blur = 20,
-    this.refract = 10,
-    this.dispersion = 0.14,
-    this.rim = 0.5,
-    this.prism = 0.65,
-    this.zoom = 1.0,
-    this.saturate = 1.8,
-    this.turbulence = 0.45,
+    this.blur = 18,
+    this.refract = 8,
+    this.dispersion = 0.06,
+    this.rim = 0.55,
+    this.prism = 0.35,
+    this.zoom = 1.02,
+    this.saturate = 1.12,
+    this.turbulence = 0.15,
     this.rainbow = 0,
   });
 
@@ -337,13 +336,13 @@ class _PressScaleState extends State<_PressScale> {
   }
 }
 
-/// Rounded Liquid Glass surface: a clear, unfrosted lens that magnifies and
-/// refracts whatever sits behind it, with a faint translucent tint, a 1px
-/// hairline rim and a soft drop shadow. Nothing is painted on top of the
-/// glass - no specular gloss, diagonal sheen or inner shade. Surfaces with an
-/// [onTap] or [onLongPress] also lift slightly on hover, dip on press, and
-/// keep the standard ink ripple. Pass a positive [blur] only when frost is
-/// really wanted; the default (0) is completely clear.
+/// Rounded Liquid Glass surface: a softly frosted, translucent lens over a
+/// faint neutral tint, with a thin 1px hairline rim and a soft drop shadow.
+/// Its refraction is restrained so text and covers behind it stay readable.
+/// Nothing is painted on top of the glass - no specular gloss, diagonal sheen
+/// or inner shade. Surfaces with an [onTap] or [onLongPress] also lift
+/// slightly on hover, dip on press, and keep the standard ink ripple. Pass a
+/// blur of 0 for completely clear glass (used by long scrolling lists).
 class GlassPanel extends StatefulWidget {
   final Widget child;
   final EdgeInsetsGeometry? padding;
@@ -363,7 +362,7 @@ class GlassPanel extends StatefulWidget {
     this.padding,
     this.margin,
     this.radius = 20,
-    this.blur = 0,
+    this.blur = 8,
     this.color,
     this.borderColor,
     this.onTap,
@@ -413,20 +412,21 @@ class _GlassPanelState extends State<GlassPanel> {
       );
     }
 
-    // Clear lens, then only a faint translucent tint and an optional colour
-    // wash under the content. No painted gloss, sheen or inner shade: the
-    // refraction, the hairline rim and the backdrop behind it do the work.
+    // Soft frosted lens, then only a faint translucent tint and an optional
+    // colour wash under the content. No painted gloss, sheen or inner shade:
+    // the frost, gentle refraction, hairline rim and backdrop do the work.
     // StackFit.passthrough keeps the exact layout constraints the panel's
     // body always received, so existing layouts are untouched.
     final inner = LiquidGlass(
       radius: innerR,
       blur: widget.blur,
-      zoom: 1.03,
-      refract: (outerR * 0.85).clamp(6.0, 22.0).toDouble(),
-      dispersion: 0.24,
-      rim: 0.60,
-      prism: 0.42,
-      turbulence: 0.34,
+      zoom: 1.015,
+      refract: (outerR * 0.55).clamp(4.0, 16.0).toDouble(),
+      dispersion: 0.06,
+      rim: 0.55,
+      prism: 0.30,
+      turbulence: 0.15,
+      saturate: 1.12,
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: innerRadius,
@@ -564,17 +564,18 @@ class _GlassIconButtonState extends State<GlassIconButton> {
                 ),
               ],
             ),
-            // Clear, unfrosted glass that bends the backdrop like a small
-            // lens. No painted highlights: only a faint tint and a hairline.
+            // Softly frosted glass that bends the backdrop like a small lens.
+            // No painted highlights: only a faint tint and a hairline.
             child: LiquidGlass(
               radius: size / 2,
-              blur: 0,
-              zoom: 1.05,
-              refract: (size * 0.36).clamp(6.0, 14.0).toDouble(),
-              dispersion: 0.26,
+              blur: 10,
+              zoom: 1.03,
+              refract: (size * 0.24).clamp(4.0, 10.0).toDouble(),
+              dispersion: 0.05,
               rim: 0.55,
-              prism: 0.30,
-              turbulence: 0.30,
+              prism: 0.25,
+              turbulence: 0.12,
+              saturate: 1.12,
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
@@ -666,17 +667,18 @@ class GlassTag extends StatelessWidget {
     final c = context.lc;
     final dark = c.isDark;
     final tint = color ?? c.accent;
-    // A small clear lens: the tag refracts the backdrop like the bigger
+    // A small frosted lens: the tag refracts the backdrop like the bigger
     // controls, with only a faint tint and a hairline around it.
     return LiquidGlass(
       radius: 8,
-      blur: 0,
-      zoom: 1.02,
-      refract: 5,
-      dispersion: 0.22,
-      rim: 0.50,
-      prism: 0.26,
-      turbulence: 0.30,
+      blur: 6,
+      zoom: 1.01,
+      refract: 3.5,
+      dispersion: 0.04,
+      rim: 0.45,
+      prism: 0.18,
+      turbulence: 0.08,
+      saturate: 1.08,
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
@@ -786,17 +788,18 @@ class _GlassChipState extends State<GlassChip> {
         child: body,
       );
     } else {
-      // Clear, unfrosted lens: the chip bends and magnifies whatever passes
-      // behind it, with only a faint tint for legibility.
+      // Softly frosted lens: the chip gently bends whatever passes behind it,
+      // with only a faint tint for legibility.
       body = LiquidGlass(
         radius: innerR,
-        blur: 0,
-        zoom: 1.03,
-        refract: (innerR + 3).clamp(6.0, 12.0).toDouble(),
-        dispersion: 0.22,
+        blur: 8,
+        zoom: 1.015,
+        refract: (innerR + 1).clamp(4.0, 10.0).toDouble(),
+        dispersion: 0.05,
         rim: 0.50,
-        prism: 0.28,
-        turbulence: 0.30,
+        prism: 0.22,
+        turbulence: 0.12,
+        saturate: 1.12,
         child: DecoratedBox(
           decoration: BoxDecoration(borderRadius: innerRadius, color: fill),
           child: body,
@@ -902,17 +905,18 @@ class GlassSegmented<T> extends StatelessWidget {
         ],
       ),
       padding: const EdgeInsets.all(1),
-      // Clear, unfrosted glass track that bends the backdrop; no painted
-      // highlights, so only the lens and the hairline define it.
+      // Softly frosted glass track that gently bends the backdrop; no painted
+      // highlights, so only the frost, lens and hairline define it.
       child: LiquidGlass(
         radius: 17,
-        blur: 0,
-        zoom: 1.04,
-        refract: 14,
-        dispersion: 0.26,
+        blur: 10,
+        zoom: 1.02,
+        refract: 10,
+        dispersion: 0.06,
         rim: 0.55,
-        prism: 0.30,
-        turbulence: 0.30,
+        prism: 0.25,
+        turbulence: 0.12,
+        saturate: 1.12,
         child: DecoratedBox(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
@@ -997,18 +1001,19 @@ class GradientButton extends StatelessWidget {
               BoxShadow(color: Colors.black.withValues(alpha: dark ? 0.30 : 0.09), blurRadius: 12, offset: const Offset(0, 4)),
             ],
           ),
-          // Accent-tinted Liquid Glass: the same clear lens as every other
-          // control, laid over a flat accent tint (no gloss, no gradient
+          // Accent-tinted Liquid Glass: the same softly frosted lens as every
+          // other control, laid over a flat accent tint (no gloss, no gradient
           // shading and no coloured glow).
           child: LiquidGlass(
             radius: radius,
-            blur: 0,
-            zoom: 1.04,
-            refract: 11,
-            dispersion: 0.24,
-            rim: 0.58,
-            prism: 0.34,
-            turbulence: 0.30,
+            blur: 8,
+            zoom: 1.015,
+            refract: 8,
+            dispersion: 0.05,
+            rim: 0.55,
+            prism: 0.25,
+            turbulence: 0.10,
+            saturate: 1.12,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 borderRadius: rr,
@@ -1089,17 +1094,18 @@ class _SoftButtonState extends State<SoftButton> {
               borderRadius: BorderRadius.circular(radius),
               boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: dark ? 0.26 : 0.07), blurRadius: 10, offset: const Offset(0, 4))],
             ),
-            // A clear, unfrosted glass pill: the backdrop is bent through it,
-            // with an accent label instead of a painted accent fill.
+            // A softly frosted glass pill: the backdrop is gently bent through
+            // it, with an accent label instead of a painted accent fill.
             child: LiquidGlass(
               radius: radius,
-              blur: 0,
-              zoom: 1.04,
-              refract: 10,
-              dispersion: 0.24,
-              rim: 0.55,
-              prism: 0.30,
-              turbulence: 0.30,
+              blur: 8,
+              zoom: 1.015,
+              refract: 7,
+              dispersion: 0.05,
+              rim: 0.50,
+              prism: 0.22,
+              turbulence: 0.10,
+              saturate: 1.12,
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(radius),

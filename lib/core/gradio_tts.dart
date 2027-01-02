@@ -18,11 +18,21 @@ class GradioTtsException implements Exception {
   String toString() => message;
 }
 
+/// The complete payload of a Gradio call, before a file is downloaded.
+class GradioCallResult {
+  final List<dynamic> data;
+  final String message;
+  const GradioCallResult(this.data, {this.message = ''});
+}
+
 /// Shared client for the public Hugging Face Gradio speech Spaces used by the
 /// free cloud engines. Gradio's call API is a POST that returns an event id
 /// followed by a Server-Sent Events stream that ends with the generated file.
 class GradioSpace {
-  static Future<GradioAudio> run({
+  /// Runs a Gradio call and returns the raw `complete` payload. Used for
+  /// endpoints that return plain values instead of an audio file (such as
+  /// NeuTTS Nano's default-reference lookup).
+  static Future<GradioCallResult> call({
     required String baseUrl,
     required String apiName,
     required List<dynamic> data,
@@ -34,7 +44,6 @@ class GradioSpace {
     /// synthesis request.
     void Function(String event, dynamic decoded)? onEvent,
     Duration timeout = const Duration(seconds: 150),
-    Duration downloadTimeout = const Duration(seconds: 60),
     http.Client? client,
   }) async {
     final c = client ?? http.Client();
@@ -75,7 +84,7 @@ class GradioSpace {
       }
 
       String? event;
-      String? fileUrl;
+      List<dynamic>? complete;
       String? errorMessage;
       final messages = <String>[];
       for (final line in const LineSplitter().convert(result.body)) {
@@ -106,24 +115,66 @@ class GradioSpace {
           } catch (_) {}
         }
         if (event == 'complete' && decoded is List) {
-          final url = _findFileUrl(decoded);
           for (final item in decoded) {
             if (item is String && item.trim().isNotEmpty) messages.add(item.trim());
           }
-          if (url != null) {
-            fileUrl = url;
-            break;
-          }
+          complete = decoded;
+          break;
         }
       }
-      if (fileUrl == null) {
+      if (complete == null) {
         if (errorMessage != null) {
           throw GradioTtsException(_quotaOrError(label, errorMessage, freeGpu: freeGpu, hasToken: tok != null));
         }
         final tail = messages.isNotEmpty ? ' ${messages.last}' : '';
         throw GradioTtsException('$label returned no audio.$tail The free Space may be busy — please try again.');
       }
+      return GradioCallResult(complete, message: messages.join(' '));
+    } on GradioTtsException {
+      rethrow;
+    } on TimeoutException {
+      throw GradioTtsException('$label is taking too long. The free community server may be busy — try a shorter passage, another voice or Edge Neural.');
+    } on http.ClientException catch (e) {
+      throw GradioTtsException('Could not reach $label (${e.message}). Check your connection and try again.');
+    } catch (e) {
+      throw GradioTtsException('$label failed: $e');
+    } finally {
+      if (own) c.close();
+    }
+  }
 
+  static Future<GradioAudio> run({
+    required String baseUrl,
+    required String apiName,
+    required List<dynamic> data,
+    required String label,
+    bool freeGpu = false,
+    String? token,
+    void Function(String event, dynamic decoded)? onEvent,
+    Duration timeout = const Duration(seconds: 150),
+    Duration downloadTimeout = const Duration(seconds: 60),
+    http.Client? client,
+  }) async {
+    final c = client ?? http.Client();
+    final own = client == null;
+    final tok = (token != null && token.trim().isNotEmpty) ? token.trim() : null;
+    try {
+      final res = await call(
+        baseUrl: baseUrl,
+        apiName: apiName,
+        data: data,
+        label: label,
+        freeGpu: freeGpu,
+        token: tok,
+        onEvent: onEvent,
+        timeout: timeout,
+        client: c,
+      );
+      final fileUrl = _findFileUrl(res.data);
+      if (fileUrl == null) {
+        final tail = res.message.isNotEmpty ? ' ${res.message}' : '';
+        throw GradioTtsException('$label returned no audio.$tail The free Space may be busy — please try again.');
+      }
       final uri = Uri.parse(fileUrl);
       final baseHost = Uri.parse(baseUrl).host;
       if (uri.scheme != 'https' || (uri.host != baseHost && !uri.host.endsWith('.hf.space') && !uri.host.endsWith('.huggingface.co'))) {
@@ -133,7 +184,7 @@ class GradioSpace {
       if (audio.statusCode != 200 || audio.bodyBytes.isEmpty) {
         throw GradioTtsException('Could not download the $label audio.');
       }
-      return GradioAudio(audio.bodyBytes, message: messages.join(' '));
+      return GradioAudio(audio.bodyBytes, message: res.message);
     } on GradioTtsException {
       rethrow;
     } on TimeoutException {

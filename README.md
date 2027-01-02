@@ -21,65 +21,72 @@ repository by GitHub Actions (or on any Mac with Xcode).
 
 ## Liquid Glass
 
-Every surface in the app - the tab bar and its selector pill, cards and panels,
-chips, tags, the segmented control and every button - is a clear, unfrosted
-Liquid Glass lens: it gently magnifies and refracts the backdrop through
-`shaders/liquid_glass.frag`, with the bend and the rim band spread evenly
-around every edge and only a faint tint and a hairline rim on top. Nothing
-paints a gloss, specular highlight, diagonal sheen or inner shade over the
-glass.
+Glass surfaces in the app - the tab bar and its selector pill, cards and
+panels, chips, tags, the segmented control and buttons - use a calm, neutral
+take on Apple's Liquid Glass: `shaders/liquid_glass.frag` gently frosts,
+magnifies and refracts the backdrop through the pane, with a restrained
+red/green/blue dispersion, a soft organic wobble and a neutral white specular
+rim along the lit edge. There is no green/purple prism, no rainbow sheen and
+no gloss painted over the glass; it stays colour-neutral over any background.
 
-- **The bottom bar** is a floating glass capsule with the sections Athena
-  already had (Home, Library, Web, Atsu, Settings; each one can be hidden or
-  reordered in Settings). Every section is drawn with its own solid 24px glyph
-  above its label: the glyphs are original filled shapes painted in Flutter
-  (`lib/widgets/tab_glyph.dart`), not copied artwork.
-- **At rest**, the tab bar is a clear, slightly dimmed glass capsule over the
-  content. The selected tab sits on a soft pill tinted with the accent colour,
-  and its icon and label are drawn in the accent colour; the other tabs stay
-  dimmed white in dark mode (dimmed dark ink in light mode).
-- **While moving**, the pill becomes a clear drop of liquid glass: no fill, no
-  tint and no frost, just a hairline edge. It swells slightly, stretches along
-  the bar and settles back on release. It sits on top of the icons and labels,
-  so its lens magnifies and bends whatever passes under it. The lens is
-  deliberately gentle: a slight magnification (about 7 percent) and a soft
-  bend that fades out towards the middle of the pill, and the rim runs evenly
-  all the way round, not just along the bottom edge. Only a faint hairline
-  fringe of colour follows the edge, so the pill never turns into a rainbow
-  band. The tab under the drop is highlighted in the accent colour live as it
-  crosses each slot. On release the drop springs to the nearest slot with a
-  gentle overshoot and hands back to the resting tinted pill.
-- **The bar is drawn in Flutter on every platform**, so the moving drop can
-  really refract the tabs beneath it and carry its even rim. The earlier UIKit
-  `UIGlassEffect` bar is still compiled into `ios/Runner/AppDelegate.swift` but is
-  no longer used for the tab bar, because Apple's material cannot bend the
-  icons underneath or shape the rim the way the shader does.
+- **The bottom bar** is a floating Apple Books-style capsule with the sections
+  Athena already had (Home, Library, Web, Atsu, Settings; each one can be
+  hidden or reordered in Settings). Every section is drawn with its own solid
+  24px glyph above its label: the glyphs are original filled shapes painted
+  in Flutter (`lib/widgets/tab_glyph.dart`), not copied artwork.
+- **On iOS 26 and newer**, the bar is rendered with Apple's own
+  `UIGlassEffect` through a `UiKitView` bridge (`lib/widgets/native_glass.dart`
+  and `ios/Runner/AppDelegate.swift`), so it gets real Liquid Glass refraction,
+  lit edge and touch response. It is styled like the Apple Books tab bar: a
+  neutral frosted capsule with a neutral selected-tab pill, the selected tab
+  in the accent colour and the other tabs in a quieter ink.
+- **Everywhere else** (older iOS, Android, desktop, tests, when Liquid Glass
+  is turned off, or if the native view is unavailable) the bar is drawn in
+  Flutter with the same neutral capsule and pill. At rest the selected tab sits
+  on the neutral pill. While dragging, a clear drop lens swells and follows
+  the finger, gently magnifying and bending the icons beneath it before
+  springing onto the nearest slot. The lens keeps the same calm, neutral glass:
+  low dispersion, a soft bend and an even hairline rim all the way round.
 - **Liquid Glass off** (Settings > Customisation): every surface becomes a
   flat solid fill and no backdrop filter is drawn.
 
 ## Voices
 
-- **NeuTTS Mini 1** is built in as a free cloud engine with all 20 of the
-  model's built-in voices, grouped by language: Arthur and Nora (English),
-  Jonas and Lena (German), Javier and Valeria (Spanish), Camille, Louis and
-  Elise (French), Giulia and Luca (Italian), Haruka and Ren (Japanese), Minji
-  and Junho (Korean), Rafael and Sofia (Portuguese), and Wei, Lin and Jun
-  (Chinese). The Space only ships two built-in English voices, Arthur and
-  Nora; the other 18 each speak another language. It runs on a public Hugging
-  Face CPU Space and needs no key.
-- **Clone a voice for NeuTTS Mini 1** (voice picker > Clone a voice): record
-  5 to 8 seconds of one person speaking clearly (20 seconds at most) or import
-  a WAV, MP3 or M4A file, type exactly what the sample says and pick its
-  language. The sample is copied into Athena's own documents folder and the
-  cloned voice appears at the top of the NeuTTS list with a Cloned tag, ready
-  to speak any language the model knows. It can be deleted at any time. The
-  sample is sent to the free Space only when a paragraph is spoken with that
-  voice; because the Space deletes uploads after about an hour, Athena uploads
-  the stored sample again whenever it is needed. Only clone a voice you have
-  the right to use.
+- **NeuTTS family** - four free Public Spaces from Neuphonic, all ready to use:
+  - **NeuTTS Mini 1** (CPU, no key needed): all 20 built-in voices, grouped by
+    language - Arthur and Nora (English), Jonas and Lena (German), Javier and
+    Valeria (Spanish), Camille, Louis and Elise (French), Giulia and Luca
+    (Italian), Haruka and Ren (Japanese), Minji and Junho (Korean), Rafael and
+    Sofia (Portuguese), and Wei, Lin and Jun (Chinese) - with word-level
+    timings for the reader highlight.
+  - **NeuTTS Nano** (GPU): built-in reference voices Jo (English), Mateo
+    (Spanish), Greta (German) and Juliette (French), and voice cloning in
+    those four languages.
+  - **NeuTTS Air** (GPU): fast English voice cloning only; no built-in voices.
+  - **NeuTTS 2E** (GPU): 28 expressive English voices - four speakers (Emily,
+    Paul, Sophie, Steven) across seven emotions (neutral, angry, sad, happy,
+    surprised, disgusted, fearful).
+  - The GPU models use the free ZeroGPU quota; adding your own free Hugging
+    Face token in Settings raises the quota. Mini 1 works without one.
+- **Clone a voice for NeuTTS** (voice picker > Clone a voice): record 5 to 8
+  seconds of one person speaking clearly (20 seconds at most) or import a WAV,
+  MP3 or M4A file, type exactly what the sample says and pick its language.
+  Recordings are saved as lossless 24 kHz mono WAV. The sample is copied into
+  Athena's own documents folder and the cloned voice appears at the top of the
+  matching model's voice list with a Cloned tag. Clones are routed
+  automatically to the model that speaks their language: English to Air,
+  Spanish, German and French to Nano, everything else to Mini 1. Adding or
+  selecting a clone switches to that model, and a clone can be deleted at any
+  time. Only clone a voice you have the right to use.
+- **Lag-free cloning**: the sample is uploaded once per model and kept in a
+  short-lived upload cache (about 55 minutes) shared across paragraphs and
+  sentences, so only the text is sent for each new chunk. If the Space has
+  forgotten or deleted the sample, Athena uploads it again once automatically.
+  The Nano built-in references refresh themselves through the Space's
+  `update_defaults` endpoint if they ever go stale.
 - The other engines stay available: Edge (free), Kokoro, Kitten TTS 2,
-  Supertonic 3, your own ElevenLabs voices (with your own key) and on-device
-  system voices.
+  Supertonic 3, Chatterbox Turbo, your own ElevenLabs voices (with your own
+  key) and on-device system voices.
 - ElevenLabs speech requests character timestamps with the audio, so the
   reader can follow that voice word by word in real time.
 
@@ -88,8 +95,9 @@ glass.
 - **Word highlighting stays in sync**: Edge, NeuTTS Mini 1 and ElevenLabs
   return real word timings, and the highlight follows those times instead of
   an estimate; the player position is also read more often, so the highlight
-  no longer drifts behind or runs ahead of the voice. The CPU engines keep
-  their weighted estimate, anchored to the audio clock. When a pronunciation
+  no longer drifts behind or runs ahead of the voice. The CPU engines and the
+  GPU NeuTTS models (Air, Nano and 2E, which return audio only) keep their
+  weighted estimate, anchored to the audio clock. When a pronunciation
   changes a word, its timings are matched against the respelled word and the
   highlight still lands on the written word.
 - **Jump to any word**: double-tap (double-click) a word in the reader to
@@ -136,8 +144,9 @@ Then:
 1. Open the **Actions** tab, choose **Build unsigned iOS IPA** and run the
    workflow on `main`.
 2. When it finishes, download the `Lumen-Reader-unsigned-IPA` artifact; the
-   file inside is `Athena-<version>-unsigned.ipa`. It is unsigned, so install
-   it with a sideloading tool such as Sideloadly or AltStore.
+   file inside is `Athena-<version>-unsigned.ipa` (currently
+   `Athena-1.7.0-unsigned.ipa`). It is unsigned, so install it with a
+   sideloading tool such as Sideloadly or AltStore.
 
 Once the workflow is allowed to be edited (it needs the `workflow` permission
 on the GitHub login), the zip step can be dropped and the workflow can build
@@ -161,8 +170,6 @@ flutter test
 
 ## Notes
 
-- Athena needs iOS 14 or newer: importing a voice sample uses a document
-  picker that requires it.
 - Athena needs iOS 14 or newer: importing a voice sample uses a document
   picker that requires it.
 - The bundle identifier is `com.lumen.reader`. Existing installs keep their

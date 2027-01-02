@@ -112,6 +112,21 @@ class _VoiceSheetState extends State<_VoiceSheet> {
     _ensureForEngine(engine);
   }
 
+  bool _isNeuTts(String engine) => const ['neutts', 'neutts_nano', 'neutts_air', 'neutts_2e'].contains(engine);
+
+  String _neuttsNote(String engine) {
+    switch (engine) {
+      case 'neutts_nano':
+        return 'NeuTTS Nano is a multilingual open model on a free community GPU. Jo, Mateo, Greta and Juliette are its built-in English, Spanish, German and French voices. Spanish, German and French clones use Nano too; English clones use NeuTTS Air. Add a free Hugging Face token in Settings › Speech for your own GPU quota.';
+      case 'neutts_air':
+        return 'NeuTTS Air is the fast English voice-cloning model on a free community GPU. It has no built-in voices: record or import a 5 to 8 second sample with “Clone a voice” below and it will speak as that voice. Add a free Hugging Face token in Settings › Speech for your own GPU quota.';
+      case 'neutts_2e':
+        return 'NeuTTS 2E is an expressive English model on a free community GPU: four speakers (Emily, Paul, Sophie, Steven), each with seven emotions. Pick a voice below; speed is applied by the player. Add a free Hugging Face token in Settings › Speech for your own GPU quota.';
+      default:
+        return 'NeuTTS Mini 1 is an open model on a free Hugging Face CPU Space. Arthur and Nora are the built-in English voices; the other 18 built-in voices speak other languages, listed below. You can also clone any voice you have the right to use from a 5 to 8 second recording: Italian, Japanese, Korean, Portuguese and Chinese clones stay on Mini 1, while English clones open on NeuTTS Air and Spanish, German and French clones on NeuTTS Nano. No key is needed for Mini 1.';
+    }
+  }
+
   List<String> _filtersFor(String engine) {
     switch (engine) {
       case 'edge':
@@ -127,6 +142,12 @@ class _VoiceSheetState extends State<_VoiceSheet> {
         return const ['All', 'Male', 'Female'];
       case 'neutts':
         return const ['All', 'English', 'German', 'Spanish', 'French', 'Italian', 'Japanese', 'Korean', 'Portuguese', 'Chinese'];
+      case 'neutts_nano':
+        return const ['All', 'English', 'Spanish', 'German', 'French'];
+      case 'neutts_air':
+        return const ['All', 'English'];
+      case 'neutts_2e':
+        return const ['All', 'Emily', 'Paul', 'Sophie', 'Steven'];
       case 'device':
         return const ['All', 'English', 'Male', 'Female'];
       default:
@@ -147,8 +168,25 @@ class _VoiceSheetState extends State<_VoiceSheet> {
       case 'supertonic':
         return SupertonicTts.voices;
       case 'neutts':
-        // The user's cloned voices come first, then the 20 built-in ones.
-        return [for (final clone in app.neuttsClones) clone.toVoiceOption(), ...NeuttsTts.voices];
+        // Clones routed to Mini 1 come first, then the 20 built-in voices.
+        return [
+          for (final clone in app.neuttsClones.where((c) => NeuttsModels.bestForClone(c.languageCode).id == 'neutts'))
+            clone.toVoiceOption(),
+          ...NeuttsTts.voices,
+        ];
+      case 'neutts_nano':
+        return [
+          for (final clone in app.neuttsClones.where((c) => NeuttsModels.bestForClone(c.languageCode).id == 'neutts_nano'))
+            clone.toVoiceOption(),
+          ...NeuttsTts.nanoVoices,
+        ];
+      case 'neutts_air':
+        return [
+          for (final clone in app.neuttsClones.where((c) => NeuttsModels.bestForClone(c.languageCode).id == 'neutts_air'))
+            clone.toVoiceOption(),
+        ];
+      case 'neutts_2e':
+        return NeuttsTts.twoEVoices;
       case 'chatterbox':
         return ChatterboxTts.voices;
       case 'device':
@@ -202,6 +240,9 @@ class _VoiceSheetState extends State<_VoiceSheet> {
       case 'supertonic':
         return app.supertonicVoice == v.id;
       case 'neutts':
+      case 'neutts_nano':
+      case 'neutts_air':
+      case 'neutts_2e':
         return app.neuttsVoice == v.id;
       case 'chatterbox':
         return app.chatterboxVoice == v.id;
@@ -230,6 +271,9 @@ class _VoiceSheetState extends State<_VoiceSheet> {
         app.selectSupertonicVoice(v);
         break;
       case 'neutts':
+      case 'neutts_nano':
+      case 'neutts_air':
+      case 'neutts_2e':
         app.selectNeuttsVoice(v);
         break;
       case 'chatterbox':
@@ -245,7 +289,8 @@ class _VoiceSheetState extends State<_VoiceSheet> {
   }
 
   /// Opens the sheet that records or imports a voice sample and saves it as a
-  /// cloned NeuTTS Mini 1 voice. A saved clone is selected straight away.
+  /// cloned NeuTTS voice. A saved clone is selected straight away on the model
+  /// that best speaks its language.
   Future<void> _openCloneSheet() async {
     final added = await showModalBottomSheet<bool>(
       context: context,
@@ -325,6 +370,9 @@ class _VoiceSheetState extends State<_VoiceSheet> {
                         _engineChip('kitten', 'Kitten TTS 2', Icons.pets_rounded, 'Free · CPU'),
                         _engineChip('supertonic', 'Supertonic 3', Icons.bolt_rounded, 'Free · CPU'),
                         _engineChip('neutts', 'NeuTTS Mini 1', Icons.waves_rounded, 'Free · CPU'),
+                        _engineChip('neutts_nano', 'NeuTTS Nano', Icons.language_rounded, 'Free · GPU'),
+                        _engineChip('neutts_air', 'NeuTTS Air', Icons.air_rounded, 'Free · GPU'),
+                        _engineChip('neutts_2e', 'NeuTTS 2E', Icons.theater_comedy_rounded, 'Free · GPU'),
                         _engineChip('chatterbox', 'Chatterbox Turbo', Icons.record_voice_over_rounded, 'Free · GPU'),
                         _engineChip('device', 'On-device', Icons.phone_iphone_rounded, 'Offline'),
                         _engineChip('eleven', 'ElevenLabs', Icons.vpn_key_rounded, 'Your key'),
@@ -348,7 +396,7 @@ class _VoiceSheetState extends State<_VoiceSheet> {
                       ),
                     ),
                   ),
-                if (engine == 'neutts')
+                if (_isNeuTts(engine))
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
                     child: Container(
@@ -359,12 +407,12 @@ class _VoiceSheetState extends State<_VoiceSheet> {
                         border: Border.all(color: c.accent.withValues(alpha: 0.35)),
                       ),
                       child: Text(
-                        'NeuTTS Mini 1 is an open model on a free Hugging Face CPU Space. Arthur and Nora are the built-in English voices; the other 18 built-in voices speak other languages, listed below. To add more English voices, clone any voice you have the right to use from a 5 to 8 second recording. No key or token is needed.',
+                        _neuttsNote(engine),
                         style: TextStyle(fontSize: 12.2, height: 1.4, color: c.subtext),
                       ),
                     ),
                   ),
-                if (engine == 'neutts')
+                if (_isNeuTts(engine) && engine != 'neutts_2e')
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
                     child: Align(
@@ -593,6 +641,8 @@ class _VoiceSheetState extends State<_VoiceSheet> {
       String msg;
       if (engine == 'device') {
         msg = 'No on-device voices were returned. Make sure English voices are downloaded in iOS Settings › Accessibility › Spoken Content › Voices.';
+      } else if (engine == 'neutts_air') {
+        msg = 'No English cloned voice yet. Tap “Clone a voice” above to record or import a sample; NeuTTS Air runs English clones on a fast community GPU.';
       } else if (engine == 'eleven') {
         msg = app.elevenVoices.isEmpty ? 'No voices are available in this ElevenLabs account yet.' : 'No voices matched that search or filter.';
       } else {
@@ -672,7 +722,7 @@ class _VoiceSheetState extends State<_VoiceSheet> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (engine == 'neutts' && v.tags.contains('Cloned'))
+              if (_isNeuTts(engine) && v.tags.contains('Cloned'))
                 IconButton(
                   tooltip: 'Delete cloned voice',
                   visualDensity: VisualDensity.compact,
@@ -752,12 +802,14 @@ class _CloneSheetState extends State<_CloneSheet> {
         return;
       }
       final tmp = await getTemporaryDirectory();
-      final path = '${tmp.path}${Platform.pathSeparator}neutts_sample_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      // Lossless 24 kHz mono WAV matches the reference audio the NeuTTS models
+      // were trained on, so the clone keeps the speaker's real timbre and
+      // detail instead of AAC artefacts.
+      final path = '${tmp.path}${Platform.pathSeparator}neutts_sample_${DateTime.now().millisecondsSinceEpoch}.wav';
       await rec.start(
         const RecordConfig(
-          encoder: AudioEncoder.aacLc,
-          sampleRate: 16000,
-          bitRate: 64000,
+          encoder: AudioEncoder.wav,
+          sampleRate: 24000,
           numChannels: 1,
         ),
         path: path,
@@ -936,7 +988,7 @@ class _CloneSheetState extends State<_CloneSheet> {
                       radius: 16,
                       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                       child: Text(
-                        'Only clone a voice you have the right to use. Record one person speaking clearly for 5 to 8 seconds (at most 20) in the language you choose, then type exactly what they say. The free Space forgets uploaded samples after a while, so Athena uploads yours again whenever it is needed.',
+                        'Only clone a voice you have the right to use. Record one person speaking clearly for 5 to 8 seconds (at most 20) in the language you choose, then type exactly what they say. Recordings are saved as lossless 24 kHz WAV for the cleanest match. English clones run on NeuTTS Air, Spanish, German and French clones on NeuTTS Nano (both free community GPUs); other languages run on Mini 1. Athena uploads your sample once and reuses it for about an hour, so playback stays snappy.',
                         style: TextStyle(fontSize: 12.2, height: 1.4, color: c.subtext),
                       ),
                     ),

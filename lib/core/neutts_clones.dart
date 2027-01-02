@@ -85,8 +85,8 @@ class NeuttsClone {
         id: id,
         name: name,
         locale: languageCode,
-        description: 'Your cloned NeuTTS Mini 1 voice. Speaks $languageName from your own sample, with word-by-word highlighting.',
-        tags: ['NeuTTS Mini 1', languageName, 'Cloned'],
+        description: 'Your cloned NeuTTS voice. Speaks $languageName from your own sample; English clones run on NeuTTS Air, Spanish, German and French on NeuTTS Nano, and other languages on Mini 1.',
+        tags: ['NeuTTS', languageName, 'Cloned'],
         engine: 'neutts',
       );
 

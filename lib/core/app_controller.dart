@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models.dart';
 import 'neutts_clones.dart';
+import 'neutts_tts.dart';
 import 'pronunciation.dart';
 
 const List<String> kAllTabs = ['home', 'library', 'web', 'atsu', 'settings'];
@@ -71,7 +72,25 @@ class AppController extends ChangeNotifier {
   List<String> visibleTabs = List.of(kAllTabs);
 
   // Speech
-  String engine = 'edge'; // edge | callum | kokoro | kitten | supertonic | neutts | chatterbox | device | eleven
+  String engine = 'edge'; // edge | callum | kokoro | kitten | supertonic | neutts | neutts_nano | neutts_air | neutts_2e | chatterbox | device | eleven
+
+  /// Every NeuTTS engine shares the cloned-voice library and the Cloud speed.
+  static const List<String> neuTtsEngines = ['neutts', 'neutts_nano', 'neutts_air', 'neutts_2e'];
+
+  static const List<String> allEngines = [
+    'edge',
+    'callum',
+    'kokoro',
+    'kitten',
+    'supertonic',
+    'neutts',
+    'neutts_nano',
+    'neutts_air',
+    'neutts_2e',
+    'chatterbox',
+    'device',
+    'eleven',
+  ];
   String edgeVoice = 'en-GB-RyanNeural';
   String edgeVoiceName = 'Ryan';
   int edgeRatePercent = 0;
@@ -97,9 +116,10 @@ class AppController extends ChangeNotifier {
   String chatterboxVoiceName = 'Turbo';
   String neuttsVoice = 'arthur';
   String neuttsVoiceName = 'Arthur';
-  // Voices the user cloned for NeuTTS Mini 1 from their own recordings. The
-  // metadata and transcript live in prefs, each sample in the app documents
-  // folder (neutts_clones/<id>.<ext>).
+  // Voices the user cloned for NeuTTS from their own recordings. The metadata
+  // and transcript live in prefs, each sample in the app documents folder
+  // (neutts_clones/<id>.<ext>). Each clone is routed to Air, Nano or Mini 1
+  // according to its language.
   List<NeuttsClone> neuttsClones = [];
   // Written word -> respelling sent to the voice (e.g. "read" -> "red").
   // Highlighting and progress always stay on the written text.
@@ -111,7 +131,8 @@ class AppController extends ChangeNotifier {
   // Playback speed for the free engines that have no speed parameter
   // (Kitten, Supertonic 3, Chatterbox Turbo, Callum-like); applied by the player.
   double cloudSpeed = 1.0;
-  // Optional free Hugging Face token, only used for Chatterbox Turbo's GPU quota.
+  // Optional free Hugging Face token, used for the GPU quota of Chatterbox
+  // Turbo and the ZeroGPU NeuTTS models (Air, Nano and 2E).
   String hfToken = '';
 
   // Content
@@ -153,7 +174,7 @@ class AppController extends ChangeNotifier {
       visibleTabs = List.of(kAllTabs);
     }
 
-    engine = _oneOf(p.getString('lumen.v2.engine'), ['edge', 'callum', 'kokoro', 'kitten', 'supertonic', 'neutts', 'chatterbox', 'device', 'eleven'], 'edge');
+    engine = _oneOf(p.getString('lumen.v2.engine'), allEngines, 'edge');
     edgeVoice = p.getString('lumen.v2.edgeVoice') ?? 'en-GB-RyanNeural';
     edgeVoiceName = p.getString('lumen.v2.edgeVoiceName') ?? 'Ryan';
     edgeRatePercent = (p.getInt('lumen.v2.edgeRatePercent') ?? 0).clamp(-50, 100);
@@ -221,9 +242,33 @@ class AppController extends ChangeNotifier {
         _prefs?.setString('lumen.v2.neuttsVoice', neuttsVoice);
         _prefs?.setString('lumen.v2.neuttsVoiceName', neuttsVoiceName);
       } else {
-        neuttsVoiceName = selected.first.name;
+        final active = selected.first;
+        neuttsVoiceName = active.name;
+        // Old versions kept every clone on Mini 1; follow the model that now
+        // speaks this clone's language so the saved selection keeps working.
+        if (neuTtsEngines.contains(engine)) {
+          final backend = NeuttsModels.bestForClone(active.languageCode).id;
+          if (engine != backend) {
+            engine = backend;
+            _prefs?.setString('lumen.v2.engine', engine);
+          }
+        }
       }
     }
+    // Air only speaks English clones. If the saved selection was a clone that
+    // has since gone and Air has no other English clone, fall back to Mini 1
+    // (with Arthur) instead of an empty Air picker.
+    if (engine == 'neutts_air' && !neuttsClones.any((c) => c.languageCode == 'en')) {
+      engine = 'neutts';
+      _prefs?.setString('lumen.v2.engine', engine);
+      if (!NeuttsTts.voices.any((v) => v.id == neuttsVoice)) {
+        neuttsVoice = 'arthur';
+        neuttsVoiceName = 'Arthur';
+        _prefs?.setString('lumen.v2.neuttsVoice', neuttsVoice);
+        _prefs?.setString('lumen.v2.neuttsVoiceName', neuttsVoiceName);
+      }
+    }
+    if (neuTtsEngines.contains(engine)) _ensureNeuTtsVoiceFor(engine);
     pronunciations = {};
     try {
       final rawPron = p.getString('lumen.v2.pronunciations');
@@ -401,7 +446,67 @@ class AppController extends ChangeNotifier {
     if (engine == value) return;
     engine = value;
     _prefs?.setString('lumen.v2.engine', value);
+    if (neuTtsEngines.contains(value)) _ensureNeuTtsVoiceFor(value);
     notifyListeners();
+  }
+
+  /// The clone with [id] when its language is spoken by [target], else null.
+  /// Clones are routed automatically: English uses Air, Spanish/German/French
+  /// use Nano, everything else stays on Mini 1.
+  NeuttsClone? _cloneForEngine(String id, String target) {
+    for (final c in neuttsClones) {
+      if (c.id == id && NeuttsModels.bestForClone(c.languageCode).id == target) return c;
+    }
+    return null;
+  }
+
+  /// Makes sure the selected NeuTTS voice belongs to [target]. Switching model
+  /// chips keeps a clone routed to that model and otherwise picks its default.
+  void _ensureNeuTtsVoiceFor(String target) {
+    bool ok;
+    switch (target) {
+      case 'neutts_nano':
+        ok = NeuttsTts.nanoVoices.any((v) => v.id == neuttsVoice) || _cloneForEngine(neuttsVoice, target) != null;
+        break;
+      case 'neutts_air':
+        ok = _cloneForEngine(neuttsVoice, target) != null;
+        break;
+      case 'neutts_2e':
+        ok = NeuttsTts.twoEVoices.any((v) => v.id == neuttsVoice);
+        break;
+      default:
+        ok = NeuttsTts.voices.any((v) => v.id == neuttsVoice) || _cloneForEngine(neuttsVoice, target) != null;
+    }
+    if (ok) {
+      // Keep the display name in step with the stored clone.
+      final clone = activeNeuttsClone;
+      if (clone != null) neuttsVoiceName = clone.name;
+      return;
+    }
+    String id;
+    String name;
+    switch (target) {
+      case 'neutts_nano':
+        id = 'nano-jo';
+        name = 'Jo';
+        break;
+      case 'neutts_air':
+        final first = neuttsClones.where((c) => c.languageCode == 'en').toList();
+        id = first.isEmpty ? '' : first.first.id;
+        name = first.isEmpty ? 'Clone a voice' : first.first.name;
+        break;
+      case 'neutts_2e':
+        id = '2e-emily-neutral';
+        name = 'Emily · Neutral';
+        break;
+      default:
+        id = 'arthur';
+        name = 'Arthur';
+    }
+    neuttsVoice = id;
+    neuttsVoiceName = name;
+    _prefs?.setString('lumen.v2.neuttsVoice', neuttsVoice);
+    _prefs?.setString('lumen.v2.neuttsVoiceName', neuttsVoiceName);
   }
 
   String get edgeVoiceLabel {
@@ -427,7 +532,10 @@ class AppController extends ChangeNotifier {
       case 'chatterbox':
         return chatterboxVoiceName;
       case 'neutts':
-        return neuttsVoiceName;
+      case 'neutts_nano':
+      case 'neutts_air':
+      case 'neutts_2e':
+        return neuttsVoiceName.isEmpty ? 'Clone a voice' : neuttsVoiceName;
       case 'device':
         return deviceVoiceName.isEmpty ? 'System voice' : deviceVoiceName;
       case 'eleven':
@@ -451,6 +559,12 @@ class AppController extends ChangeNotifier {
         return 'Chatterbox Turbo';
       case 'neutts':
         return 'NeuTTS Mini 1';
+      case 'neutts_nano':
+        return 'NeuTTS Nano';
+      case 'neutts_air':
+        return 'NeuTTS Air';
+      case 'neutts_2e':
+        return 'NeuTTS 2E';
       case 'device':
         return 'On-device';
       case 'eleven':
@@ -523,7 +637,16 @@ class AppController extends ChangeNotifier {
   void selectNeuttsVoice(VoiceOption v) {
     neuttsVoice = v.id;
     neuttsVoiceName = v.name;
-    engine = 'neutts';
+    final isClone = v.tags.contains('Cloned');
+    if (isClone) {
+      // A cloned voice always opens the model that actually speaks it.
+      engine = NeuttsModels.bestForClone(v.locale).id;
+    } else if (v.engine != null && neuTtsEngines.contains(v.engine)) {
+      engine = v.engine!;
+    } else if (!neuTtsEngines.contains(engine)) {
+      // A voice picked from outside the NeuTTS family opens its own model.
+      engine = NeuttsModels.mini.id;
+    }
     _prefs?.setString('lumen.v2.neuttsVoice', v.id);
     _prefs?.setString('lumen.v2.neuttsVoiceName', v.name);
     _prefs?.setString('lumen.v2.engine', engine);
@@ -629,10 +752,12 @@ class AppController extends ChangeNotifier {
     );
     neuttsClones.add(clone);
     _saveNeuttsClones();
-    // A new clone becomes the active voice right away.
+    // A new clone becomes the active voice right away. Its engine chip follows
+    // the model that actually speaks that language (Air for English, Nano for
+    // Spanish/German/French, Mini 1 for the rest).
     neuttsVoice = clone.id;
     neuttsVoiceName = clone.name;
-    engine = 'neutts';
+    engine = NeuttsModels.bestForClone(clone.languageCode).id;
     _prefs?.setString('lumen.v2.neuttsVoice', clone.id);
     _prefs?.setString('lumen.v2.neuttsVoiceName', clone.name);
     _prefs?.setString('lumen.v2.engine', engine);
@@ -641,7 +766,7 @@ class AppController extends ChangeNotifier {
   }
 
   /// Removes a cloned NeuTTS voice and its stored sample. When it was the
-  /// active voice, the built-in Arthur voice takes over.
+  /// active voice, the chosen engine falls back to another suitable voice.
   Future<void> removeNeuttsClone(String id) async {
     final index = neuttsClones.indexWhere((c) => c.id == id);
     if (index < 0) return;
@@ -654,10 +779,15 @@ class AppController extends ChangeNotifier {
     }
     _saveNeuttsClones();
     if (neuttsVoice == id) {
-      neuttsVoice = 'arthur';
-      neuttsVoiceName = 'Arthur';
-      _prefs?.setString('lumen.v2.neuttsVoice', neuttsVoice);
-      _prefs?.setString('lumen.v2.neuttsVoiceName', neuttsVoiceName);
+      if (engine == 'neutts_air') {
+        // Air only speaks English clones; without one left, Mini 1 takes over.
+        final left = neuttsClones.where((c) => c.languageCode == 'en').toList();
+        if (left.isEmpty) {
+          engine = 'neutts';
+          _prefs?.setString('lumen.v2.engine', engine);
+        }
+      }
+      _ensureNeuTtsVoiceFor(neuTtsEngines.contains(engine) ? engine : 'neutts');
     }
     notifyListeners();
   }
@@ -755,6 +885,12 @@ class AppController extends ChangeNotifier {
         return 'Chatterbox Turbo has no pitch control — use speed instead.';
       case 'neutts':
         return 'NeuTTS Mini 1 has no pitch control — use speed instead.';
+      case 'neutts_nano':
+        return 'NeuTTS Nano has no pitch control — use speed instead.';
+      case 'neutts_air':
+        return 'NeuTTS Air has no pitch control — use speed instead.';
+      case 'neutts_2e':
+        return 'NeuTTS 2E expresses emotion instead — pick another emotion or use speed.';
       default:
         return 'ElevenLabs voices have no pitch control — use speed instead.';
     }
@@ -795,6 +931,9 @@ class AppController extends ChangeNotifier {
       case 'supertonic':
       case 'chatterbox':
       case 'neutts':
+      case 'neutts_nano':
+      case 'neutts_air':
+      case 'neutts_2e':
         return cloudSpeed;
       case 'device':
         return (deviceRate * 2.0).clamp(0.5, 2.0);
@@ -817,6 +956,9 @@ class AppController extends ChangeNotifier {
       case 'supertonic':
       case 'chatterbox':
       case 'neutts':
+      case 'neutts_nano':
+      case 'neutts_air':
+      case 'neutts_2e':
         setCloudSpeed(speed);
         break;
       case 'device':

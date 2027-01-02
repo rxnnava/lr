@@ -1,23 +1,18 @@
 #version 460 core
 #include <flutter/runtime_effect.glsl>
 
-// Athena liquid glass backdrop filter.
+// Athena liquid glass backdrop filter: a calm, neutral take on Apple's
+// Liquid Glass.
 //
-// The slab is crystal clear by default (u_blur = 0): the backdrop behind the
-// glass is passed through unfrosted and magnified gently around the slab's
-// centre like a lens, while a refracting rim of even thickness follows the
-// whole outline and drags the image just outside it towards the edge. The rim
-// is split into colour: red, green and blue sample slightly different bend
-// distances (a real chromatic fringe on any edge passing behind the glass),
-// and a quiet prismatic glow runs along the refracting band - green on the lit
-// (top-left) edge, purple on the opposite (bottom-right) edge - so the glass
-// still reads as glass over a flat, dark background. A fine white inner rim
-// finishes the slab. A non-zero u_blur adds a light golden-angle frost for
-// surfaces that want one. Backdrop colours can be saturated (u_saturate) so
-// they bleed through the glass richly, and a smooth value-noise turbulence
-// gently wobbles the rim normal (u_turbulence) so the refracting band ripples
-// organically like hand-formed glass instead of bending in perfectly straight
-// lines.
+// The slab is translucent: the backdrop behind it is gently frosted when
+// u_blur is positive and magnified only slightly around its centre (u_zoom),
+// while a thin refracting rim follows the outline and pulls the image just
+// outside the edge inwards. A restrained red/green/blue split (u_dispersion)
+// and a smooth organic wobble (u_turbulence) keep the glass feeling physical
+// without colour ghosting or warping. The light-facing edge catches a neutral
+// white specular highlight (u_prism) and a fine white inner rim (u_rim)
+// finishes the slab. There is no green / purple prism and no rainbow: glass
+// stays neutral over any background, like Apple's own material.
 //
 // Uniform layout required by ImageFilter.shader:
 //   floats 0-1 : u_size       (vec2, set by the engine to the input size)
@@ -28,11 +23,12 @@
 //                             slab's thickness
 //   float 5    : u_dispersion 0..1 chromatic split of the rim refraction
 //   float 6    : u_rim        strength of the white inner rim line
-//   float 7    : u_prism      strength of the green / purple prismatic glow
+//   float 7    : u_prism      strength of the neutral specular highlight
 //   float 8    : u_zoom       magnification of the backdrop (>= 1; 1 = none)
-//   float 9    : u_saturate   backdrop colour saturation (1 = unchanged, 1.8 = +80%)
+//   float 9    : u_saturate   backdrop colour saturation (1 = unchanged)
 //   float 10   : u_turbulence 0..1 organic wobble of the refracting rim
-//   float 11   : u_rainbow    0..1 spectral hairline on the outline; 0 = off
+//   float 11   : u_rainbow    kept for layout compatibility and ignored:
+//                             the glass never adds rainbow colour
 //   sampler 0  : u_texture_input (set by the engine to the backdrop)
 uniform vec2 u_size;
 uniform float u_radius;
@@ -52,13 +48,6 @@ out vec4 frag_color;
 
 // Direction the light comes from (top-left), in the same y-down space as p.
 const vec2 kLightDir = vec2(-0.55, -0.83);
-
-// A full spectral wheel: t in 0..1 maps to red, yellow, green, cyan, blue,
-// violet and back to red, like white light split through a drop of water.
-vec3 spectrum(float t) {
-  vec3 k = vec3(0.0, 2.0 / 3.0, 1.0 / 3.0);
-  return clamp(abs(fract(vec3(t) + k) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
-}
 
 // Samples the backdrop at a position given in top-left pixel coordinates.
 vec4 samplePx(vec2 p) {
@@ -102,7 +91,7 @@ float turbulence(vec2 p) {
 
 // Backdrop colour at pixel position [p]. With u_blur at zero this is a single,
 // untouched sample - the glass is completely clear. Otherwise a small
-// golden-angle spiral of taps adds a light frost.
+// golden-angle spiral of taps adds a soft frost.
 vec3 backdrop(vec2 p) {
   float sigma = u_blur;
   vec3 acc = samplePx(p).rgb;
@@ -149,9 +138,8 @@ void main() {
   float bend = inv * inv;
 
   // Organic rim turbulence: perturb the outward normal with smooth noise so
-  // the bend (and with it the refraction and prism tint) ripples gently along
-  // the edge. The wobble peaks at the outline and fades with the bend towards
-  // the inside of the band.
+  // the bend ripples gently along the edge. The wobble peaks at the outline
+  // and fades with the bend towards the inside of the band.
   float turbAmt = clamp(u_turbulence, 0.0, 1.0);
   if (turbAmt > 0.001) {
     vec2 np = c * 0.03;
@@ -160,8 +148,8 @@ void main() {
     n = normalize(n + vec2(tx, ty) * (turbAmt * 1.1 * inv));
   }
 
-  // Magnification: the view through the slab is zoomed around its centre, so
-  // whatever sits behind the glass appears enlarged, like a magnifying lens.
+  // Magnification: the view through the slab is zoomed around its centre so
+  // whatever sits behind the glass stays aligned, only very slightly larger.
   float zoom = max(u_zoom, 1.0);
   vec2 base = halfSize + c / zoom;
 
@@ -171,8 +159,9 @@ void main() {
   // can never jump across the slab to the far edge.
   vec2 off = -n * bend * band * 0.42;
 
-  // Chromatic dispersion: red bends the least, blue the most, so edges passing
-  // behind the rim split into a coloured fringe.
+  // Restrained chromatic dispersion: red bends the least, blue the most, so
+  // edges passing behind the rim split into a soft ghost instead of a
+  // rainbow.
   float split = u_dispersion * bend;
   vec3 col;
   if (split > 0.004) {
@@ -183,42 +172,28 @@ void main() {
     col = backdrop(base + off);
   }
 
-  // Backdrop saturation (CSS saturate(180%) equivalent): bleed the colours
-  // behind the glass through more richly before the prism rim is mixed in.
+  // Backdrop saturation: kept close to 1.0 by default so colours behind the
+  // glass stay true instead of turning neon.
   float sat = max(u_saturate, 0.0);
   if (abs(sat - 1.0) > 0.001) {
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col = max(mix(vec3(luma), col, sat), vec3(0.0));
   }
 
-  // Prismatic rim: colour is bent differently on the two sides of the slab.
-  // The lit edge glows green, the opposite edge purple. Over bright backdrop
-  // pixels the tint is multiplied into them; over dark ones the glow is added,
-  // so the green / purple rim shows on any background, including pure black.
-  float lit = clamp(dot(n, kLightDir), -1.0, 1.0); // +1 top-left, -1 bottom-right
-  vec3 green = vec3(0.10, 1.00, 0.48);
-  vec3 purple = vec3(0.60, 0.26, 1.00);
-  vec3 prismTint = mix(purple, green, clamp(0.5 + 0.5 * lit, 0.0, 1.0));
-  float glow = bend * bend * u_prism;
-  float lum = dot(col, vec3(0.299, 0.587, 0.114));
-  col = mix(col + prismTint * glow * 0.92, col * (1.0 + prismTint * 2.2 * glow), clamp(lum * 1.6, 0.0, 1.0));
-
-  // Spectral fringe: opt-in and deliberately tiny. Only a hairline right on
-  // the outline carries split colour (the hue turning once around the rim);
-  // it never fills the rim band or tints the body of the glass.
-  float rainbowAmt = clamp(u_rainbow, 0.0, 1.0);
-  if (rainbowAmt > 0.001) {
-    float ang = atan(c.y, c.x) / 6.2831853 + 0.5;
-    float fringe = pow(bend, 5.0) * rainbowAmt;
-    col += spectrum(ang) * fringe * 0.16;
-  }
+  // Neutral specular sheen: the lit (top-left) edge catches a soft white
+  // highlight and the opposite edge falls off slightly. No colour tint, so
+  // the glass stays clear and neutral over any background.
+  float lit = clamp(dot(n, kLightDir), -1.0, 1.0);
+  float glow = bend * bend * clamp(u_prism, 0.0, 1.0);
+  col += vec3(1.0) * glow * (0.04 + 0.18 * max(lit, 0.0));
+  col *= 1.0 - 0.10 * max(-lit, 0.0) * glow;
 
   // Fine white inner rim line, stronger on the lit side, and a soft darkening
   // on the opposite edge so the slab reads as a solid piece of glass.
   float line = 1.0 - smoothstep(0.0, 2.4, depth);
   float shade = clamp(-lit, 0.0, 1.0);
-  col += vec3(1.0, 0.985, 1.0) * line * (0.14 + 0.46 * max(lit, 0.0)) * u_rim;
-  col *= 1.0 - 0.22 * shade * bend;
+  col += vec3(1.0) * line * (0.10 + 0.34 * max(lit, 0.0)) * u_rim;
+  col *= 1.0 - 0.14 * shade * bend;
 
   frag_color = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

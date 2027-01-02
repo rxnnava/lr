@@ -862,7 +862,7 @@ void main() {
       expect(novel.displayAuthor, 'Atsumaru light novel');
     });
 
-    testWidgets('app is titled Athena and About shows version 1.6.0 (build 6)', (tester) async {
+    testWidgets('app is titled Athena and About shows version 1.7.0 (build 7)', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final controller = AppController();
       await controller.load();
@@ -880,13 +880,13 @@ void main() {
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
-        find.text('Version 1.6.0 (build 6)'),
+        find.text('Version 1.7.0 (build 7)'),
         300,
         scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first,
       );
       await tester.pumpAndSettle();
       expect(find.text('Athena'), findsWidgets);
-      expect(find.text('Version 1.6.0 (build 6)'), findsOneWidget);
+      expect(find.text('Version 1.7.0 (build 7)'), findsOneWidget);
 
       // LumenApp owns and disposes the controller it was given.
       await tester.pumpWidget(const SizedBox.shrink());
@@ -960,13 +960,15 @@ void main() {
         0.0,
       );
       final dropLens = tester.widget<LiquidGlass>(find.byKey(const ValueKey('liquid-drop-lens')));
-      expect(dropLens.blur, 0, reason: 'the moving drop is completely clear, not frosted');
+      expect(dropLens.blur, closeTo(12, 0.001), reason: 'the moving drop carries a soft neutral frost');
       // A calm lens while moving: only a gentle zoom and an even rim band, so
       // the drop bends the icons under it without warping them.
-      expect(dropLens.zoom, closeTo(1.07, 0.001), reason: 'the drop magnifies the icons only slightly');
-      expect(dropLens.zoom, lessThan(1.12), reason: 'magnification stays subtle');
-      expect(dropLens.refract, closeTo(20, 0.001), reason: 'the drop bends the icons under it');
-      expect(dropLens.dispersion, inInclusiveRange(0.2, 0.4), reason: 'the rim splits into colour softly');
+      expect(dropLens.zoom, closeTo(1.035, 0.001), reason: 'the drop magnifies the icons only slightly');
+      expect(dropLens.zoom, lessThan(1.06), reason: 'magnification stays subtle');
+      expect(dropLens.refract, closeTo(14, 0.001), reason: 'the drop bends the icons under it gently');
+      expect(dropLens.dispersion, lessThanOrEqualTo(0.08), reason: 'the rim only whispers colour');
+      expect(dropLens.prism, lessThanOrEqualTo(0.3), reason: 'specular highlight stays neutral and quiet');
+      expect(dropLens.saturate, lessThanOrEqualTo(1.15), reason: 'colours are not boosted');
       expect(dropLens.rainbow, 0, reason: 'the moving drop never fills with a rainbow band');
 
       // Live switch while the pill is still held: Library is showing, Home is offstage.
@@ -1145,27 +1147,29 @@ void main() {
       reloaded.dispose();
     });
 
-    test('glass surfaces pass their prism strength, saturation, turbulence and zoom to the shader', () {
-      // Every LiquidGlass defaults to a 20px frosted backdrop with 180%
-      // saturation, organic rim turbulence, a visible prismatic rim and no zoom.
+    test('glass surfaces pass calm Apple-like defaults to the shader', () {
+      // Every LiquidGlass defaults to a soft 18px frost with a restrained
+      // saturation lift, gentle refraction, quiet rim wobble, a neutral white
+      // specular highlight and a very slight zoom. No coloured prism, no
+      // rainbow.
       const glass = LiquidGlass(child: SizedBox());
-      expect(glass.blur, closeTo(20, 0.001));
-      expect(glass.prism, closeTo(0.65, 0.001));
-      expect(glass.zoom, closeTo(1.0, 0.001));
-      expect(glass.saturate, closeTo(1.8, 0.001));
+      expect(glass.blur, closeTo(18, 0.001));
+      expect(glass.refract, closeTo(8, 0.001));
+      expect(glass.dispersion, closeTo(0.06, 0.001));
+      expect(glass.prism, closeTo(0.35, 0.001));
+      expect(glass.zoom, closeTo(1.02, 0.001));
+      expect(glass.saturate, closeTo(1.12, 0.001));
       expect(glass.turbulence, greaterThan(0.0));
-      // The spectral hairline is opt-in and off everywhere, so every surface
-      // keeps only the quiet chromatic fringe and green / purple prism.
+      expect(glass.turbulence, lessThanOrEqualTo(0.2));
       expect(glass.rainbow, 0);
 
-      // Panels join the same Liquid Glass family, but clear: no frost by
-      // default, so every card is a refracting lens rather than a frosted
-      // sheet of painted gloss.
+      // Panels join the same Liquid Glass family with a soft frost by default
+      // (long scrolling lists still pass blur: 0 for a completely clear lens).
       const panel = GlassPanel(child: SizedBox());
-      expect(panel.blur, 0);
+      expect(panel.blur, closeTo(8, 0.001));
     });
 
-    test('liquid glass shader keeps the rim band even, contained and subtle', () {
+    test('liquid glass shader is neutral: no coloured prism, no rainbow, restrained rim', () {
       final src = File('shaders/liquid_glass.frag').readAsStringSync();
       // One rim band around the whole outline, capped at half the slab's
       // thickness so thin pills and chips never sample the far edge.
@@ -1179,12 +1183,17 @@ void main() {
       // Turbulence peaks at the outline and fades with the bend, not the
       // other way round.
       expect(src, contains('turbAmt * 1.1 * inv'));
-      // The spectral option is a thin hairline on the outline only, never a
-      // filled band, and the hue turns once around the rim.
-      expect(src, contains('float fringe = pow(bend, 5.0) * rainbowAmt;'));
-      expect(src, contains('spectrum(ang) * fringe * 0.16'));
-      expect(src, isNot(contains('spectrum(hue)')));
-      expect(src, isNot(contains('col += spectrumTint * band')));
+      // The specular sheen is pure neutral white, with no green / purple tint.
+      expect(src, contains('col += vec3(1.0) * glow * (0.04 + 0.18 * max(lit, 0.0));'));
+      expect(src, isNot(contains('green = vec3')));
+      expect(src, isNot(contains('purple = vec3')));
+      expect(src, isNot(contains('prismTint')));
+      // No spectral or rainbow code remains, even though u_rainbow stays in
+      // the uniform layout for compatibility.
+      expect(src, isNot(contains('spectrum')));
+      expect(src, isNot(contains('rainbowAmt')));
+      expect(src, isNot(contains('fringe')));
+      expect(src, contains('uniform float u_rainbow;'));
     });
 
     testWidgets('glass chips and panels dip on press and still fire their taps', (tester) async {
@@ -1241,7 +1250,7 @@ void main() {
       expect(taps, 2);
     });
 
-    testWidgets('every glass component is a clear refracting lens without painted shading', (tester) async {
+    testWidgets('every glass component is a softly frosted neutral lens without painted shading', (tester) async {
       await tester.pumpWidget(MaterialApp(
         theme: buildLumenTheme(Brightness.dark, pureBlack: true),
         home: Scaffold(
@@ -1272,29 +1281,42 @@ void main() {
       await tester.pump();
 
       // Every component - buttons, chips, panels, segmented track and tags -
-      // is a clear (unfrosted), magnifying lens that refracts the backdrop,
-      // and none of them paints the old specular / sheen / gloss layers.
+      // is a softly frosted neutral lens with restrained refraction, subtle
+      // saturation and no painted gloss / sheen / coloured prism layers.
       final lenses = tester.widgetList<LiquidGlass>(find.byType(LiquidGlass)).toList();
       expect(lenses.length, 7);
       for (final g in lenses) {
-        expect(g.blur, 0, reason: 'glass components must not be frosted');
-        expect(g.zoom, greaterThan(1.0), reason: 'glass components must magnify the backdrop');
-        expect(g.refract, greaterThan(0), reason: 'glass components must refract the backdrop');
+        expect(g.blur, greaterThan(0), reason: 'glass components carry a soft frost');
+        expect(g.blur, lessThanOrEqualTo(12), reason: 'the frost stays light');
+        expect(g.zoom, greaterThan(1.0), reason: 'glass components gently magnify the backdrop');
+        expect(g.zoom, lessThanOrEqualTo(1.04), reason: 'magnification stays restrained');
+        expect(g.refract, greaterThan(0), reason: 'glass components gently refract the backdrop');
+        expect(g.dispersion, lessThanOrEqualTo(0.08), reason: 'no heavy chromatic fringing');
+        expect(g.saturate, lessThanOrEqualTo(1.15), reason: 'colours behind the glass stay natural');
+        expect(g.prism, lessThanOrEqualTo(0.35), reason: 'specular highlight stays neutral and quiet');
+        expect(g.rainbow, 0);
       }
       final panel = find.widgetWithText(GlassPanel, 'Panel lens');
       final panelLens = tester.widget<LiquidGlass>(find.descendant(of: panel, matching: find.byType(LiquidGlass)));
-      expect(panelLens.blur, 0);
-      expect(panelLens.zoom, closeTo(1.03, 0.001));
+      expect(panelLens.blur, closeTo(8, 0.001));
+      expect(panelLens.zoom, closeTo(1.015, 0.001));
       final gradient = find.widgetWithText(GradientButton, 'Gradient lens');
-      expect(tester.widget<LiquidGlass>(find.descendant(of: gradient, matching: find.byType(LiquidGlass))).blur, 0);
+      expect(tester.widget<LiquidGlass>(find.descendant(of: gradient, matching: find.byType(LiquidGlass))).blur, closeTo(8, 0.001));
       final tag = find.widgetWithText(GlassTag, 'Tag lens');
-      expect(tester.widget<LiquidGlass>(find.descendant(of: tag, matching: find.byType(LiquidGlass))).zoom, greaterThan(1.0));
+      final tagLens = tester.widget<LiquidGlass>(find.descendant(of: tag, matching: find.byType(LiquidGlass)));
+      expect(tagLens.zoom, closeTo(1.01, 0.001));
+      expect(tagLens.blur, closeTo(6, 0.001));
       final button = find.byType(GlassIconButton);
-      expect(tester.widget<LiquidGlass>(find.descendant(of: button, matching: find.byType(LiquidGlass))).zoom, closeTo(1.05, 0.001));
+      final buttonLens = tester.widget<LiquidGlass>(find.descendant(of: button, matching: find.byType(LiquidGlass)));
+      expect(buttonLens.zoom, closeTo(1.03, 0.001));
+      expect(buttonLens.blur, closeTo(10, 0.001));
       final chip = find.widgetWithText(GlassChip, 'Lens chip');
-      expect(tester.widget<LiquidGlass>(find.descendant(of: chip, matching: find.byType(LiquidGlass))).zoom, closeTo(1.03, 0.001));
+      expect(tester.widget<LiquidGlass>(find.descendant(of: chip, matching: find.byType(LiquidGlass))).zoom, closeTo(1.015, 0.001));
       final soft = find.widgetWithText(SoftButton, 'Soft lens');
-      expect(tester.widget<LiquidGlass>(find.descendant(of: soft, matching: find.byType(LiquidGlass))).blur, 0);
+      expect(tester.widget<LiquidGlass>(find.descendant(of: soft, matching: find.byType(LiquidGlass))).blur, closeTo(8, 0.001));
+      // The list tiles explicitly opt out of frost for cheap scrolling.
+      final listTile = tester.widget<GlassPanel>(find.widgetWithText(GlassPanel, 'Panel lens'));
+      expect(listTile.blur, closeTo(8, 0.001));
     });
 
     testWidgets('frosted glass draws a backdrop filter only while Liquid Glass is on', (tester) async {
@@ -1348,20 +1370,28 @@ void main() {
       await tester.pumpWidget(LumenApp(controller: controller, playback: playback));
       await tester.pumpAndSettle();
 
-      // Glass on: every surface is built from clear Liquid Glass lenses. In
-      // widget tests the shader filter is unavailable and clear lenses fall
-      // through to plain glass, so no BackdropFilter is needed.
+      // Glass on: surfaces are softly frosted Liquid Glass lenses. In widget
+      // tests the shader filter is unavailable, so they use the Gaussian blur
+      // fallback (a BackdropFilter) composed with the restrained saturation.
       expect(find.byType(LiquidGlass), findsWidgets);
-      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byType(BackdropFilter), findsWidgets);
 
-      // The tab bar itself is clear (no frost), magnifies what is behind it
-      // and refracts strongly along its rim.
+      // The tab bar itself is a neutral, softly frosted Apple Books-style
+      // capsule: gentle zoom, restrained refraction and a quiet white rim.
       final barGlass = tester.widget<LiquidGlass>(find.byKey(const ValueKey('liquid-tab-bar-glass')));
-      expect(barGlass.blur, 0);
-      expect(barGlass.zoom, closeTo(1.06, 0.001));
-      expect(barGlass.zoom, lessThan(1.1), reason: 'the bar magnifies only gently');
-      expect(barGlass.refract, closeTo(18, 0.001));
+      expect(barGlass.blur, closeTo(18, 0.001));
+      expect(barGlass.zoom, closeTo(1.02, 0.001));
+      expect(barGlass.zoom, lessThan(1.04), reason: 'the bar magnifies only very gently');
+      expect(barGlass.refract, closeTo(12, 0.001));
+      expect(barGlass.dispersion, lessThanOrEqualTo(0.08));
+      expect(barGlass.saturate, lessThanOrEqualTo(1.15));
+      expect(barGlass.prism, lessThanOrEqualTo(0.3));
       expect(barGlass.rainbow, 0);
+      // The resting selection is a neutral glass pill, not an accent wash.
+      final restFill = tester.widget<DecoratedBox>(find.byKey(const ValueKey('tab-rest-pill-fill')));
+      final restColor = (restFill.decoration as BoxDecoration).color!;
+      expect(restColor.r, closeTo(restColor.g, 0.02));
+      expect(restColor.g, closeTo(restColor.b, 0.02));
 
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
@@ -1395,7 +1425,7 @@ void main() {
       expect(controller.liquidGlass, isTrue);
       expect(tester.widget<Switch>(glassSwitch).value, isTrue);
       expect(find.byType(LiquidGlass), findsWidgets);
-      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byType(BackdropFilter), findsWidgets);
       expect(prefs.getBool('lumen.v2.liquidGlass'), isTrue);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -2178,6 +2208,325 @@ void main() {
     });
   });
 
+  group('NeuTTS family', () {
+    const nanoBase = 'https://neuphonic-neutts-nano-multilingual-collection.hf.space';
+    const airBase = 'https://neuphonic-neutts-air.hf.space';
+    const twoEBase = 'https://neuphonic-neutts-2e.hf.space';
+    http.Response sse(String body) => http.Response(body, 200, headers: {'content-type': 'text/event-stream'});
+
+    setUp(() {
+      NeuttsTts.debugResetNanoDefaults();
+      NeuttsTts.debugClearUploadCache();
+    });
+
+    test('exposes Nano, Air and 2E voices and routes clones to the best model', () async {
+      expect(NeuttsModels.all.map((m) => m.id).toList(), ['neutts', 'neutts_nano', 'neutts_air', 'neutts_2e']);
+      expect(NeuttsModels.nano.label, 'NeuTTS Nano');
+      expect(NeuttsModels.nano.baseUrl, nanoBase);
+      expect(NeuttsModels.nano.apiName, 'infer');
+      expect(NeuttsModels.nano.gpu, isTrue);
+      expect(NeuttsModels.nano.languages, ['en', 'es', 'de', 'fr']);
+      expect(NeuttsModels.air.label, 'NeuTTS Air');
+      expect(NeuttsModels.air.baseUrl, airBase);
+      expect(NeuttsModels.air.apiName, 'predict');
+      expect(NeuttsModels.air.gpu, isTrue);
+      expect(NeuttsModels.air.languages, ['en']);
+      expect(NeuttsModels.twoE.label, 'NeuTTS 2E');
+      expect(NeuttsModels.twoE.baseUrl, twoEBase);
+      expect(NeuttsModels.twoE.apiName, 'infer');
+      expect(NeuttsModels.twoE.gpu, isTrue);
+      expect(NeuttsModels.twoE.languages, ['en']);
+      expect(NeuttsModels.byId('neutts_nano').id, 'neutts_nano');
+      expect(NeuttsModels.byId('missing').id, 'neutts');
+
+      expect(NeuttsModels.bestForClone('en').id, 'neutts_air');
+      expect(NeuttsModels.bestForClone('es').id, 'neutts_nano');
+      expect(NeuttsModels.bestForClone('de').id, 'neutts_nano');
+      expect(NeuttsModels.bestForClone('fr').id, 'neutts_nano');
+      for (final code in ['it', 'ja', 'ko', 'pt', 'zh']) {
+        expect(NeuttsModels.bestForClone(code).id, 'neutts', reason: code);
+      }
+
+      // Nano: four ready-to-pick built-in reference voices.
+      expect(NeuttsTts.nanoReferences.length, 4);
+      expect(NeuttsTts.nanoVoices.map((v) => v.id).toList(), ['nano-jo', 'nano-mateo', 'nano-greta', 'nano-juliette']);
+      expect(NeuttsTts.nanoVoices.map((v) => v.name).toList(), ['Jo', 'Mateo', 'Greta', 'Juliette']);
+      expect(NeuttsTts.nanoVoices.map((v) => v.locale).toList(), ['en', 'es', 'de', 'fr']);
+      expect(NeuttsTts.nanoVoices.every((v) => v.engine == 'neutts_nano'), isTrue);
+      expect(NeuttsTts.nanoVoices.every((v) => v.tags.first == 'NeuTTS Nano'), isTrue);
+      expect(NeuttsTts.nanoReferences.map((r) => r.fileName).toList(), ['jo.wav', 'mateo.wav', 'greta.wav', 'juliette.wav']);
+      expect(NeuttsTts.nanoReferences.every((r) => r.refText.isNotEmpty && r.refAudioPath.startsWith('/tmp/gradio/')), isTrue);
+      expect(NeuttsTts.builtInVoicesFor('neutts_nano').length, 4);
+      expect(NeuttsTts.builtInVoicesFor('neutts').length, 20);
+
+      // Air: clone-only, no built-in voices.
+      expect(NeuttsTts.builtInVoicesFor('neutts_air'), isEmpty);
+      expect(NeuttsTts.nanoVoiceById('nope').id, 'nano-jo');
+      expect(NeuttsTts.nanoVoiceById('nano-greta').name, 'Greta');
+      expect(NeuttsTts.nanoReferenceById('nano-juliette').locale, 'fr');
+
+      // 2E: four speakers x seven emotions as individual voices.
+      expect(NeuttsTts.twoESpeakers, ['emily', 'paul', 'sophie', 'steven']);
+      expect(NeuttsTts.twoEEmotions, ['neutral', 'angry', 'sad', 'happy', 'surprised', 'disgusted', 'fearful']);
+      expect(NeuttsTts.twoEVoices.length, 28);
+      expect(NeuttsTts.twoEVoices.map((v) => v.id).toSet().length, 28);
+      expect(NeuttsTts.builtInVoicesFor('neutts_2e').length, 28);
+      final sadPaul = NeuttsTts.twoEVoices.firstWhere((v) => v.id == '2e-paul-sad');
+      expect(sadPaul.name, 'Paul · Sad');
+      expect(sadPaul.locale, 'en');
+      expect(sadPaul.engine, 'neutts_2e');
+      expect(sadPaul.tags, ['NeuTTS 2E', 'English', 'GPU', 'Paul', 'Sad']);
+      expect(NeuttsTts.twoEVoiceById('2e-steven-fearful').name, 'Steven · Fearful');
+      expect(NeuttsTts.twoEVoiceById('nope').id, '2e-emily-neutral');
+      expect(NeuttsTts.isKnownVoice('nano-mateo'), isTrue);
+      expect(NeuttsTts.isKnownVoice('2e-paul-happy'), isTrue);
+      expect(NeuttsTts.isKnownVoice('nope'), isFalse);
+
+      // Payloads for each Space.
+      expect(NeuttsTts.airPayload('Hello', refText: 'My sample.', serverPath: '/tmp/a.wav'), [
+        'My sample.',
+        {'path': '/tmp/a.wav', 'meta': {'_type': 'gradio.FileData'}},
+        'Hello',
+      ]);
+      expect(
+        NeuttsTts.nanoPayload('Hola', refText: 'Referencia.', refAudio: '/tmp/default.wav', languageName: 'Spanish'),
+        ['Referencia.', '/tmp/default.wav', 'Hola', 'Spanish'],
+      );
+      expect(NeuttsTts.twoEPayload('Hello', speaker: 'emily', emotion: 'happy'), ['Hello', 'emily', 'happy', 1.0, 50]);
+
+      // AppController picks sensible defaults for each model and persists them.
+      SharedPreferences.setMockInitialValues({});
+      final app = AppController();
+      await app.load();
+      expect(app.engine, 'edge');
+
+      app.setEngine('neutts_nano');
+      expect(app.engine, 'neutts_nano');
+      expect(app.neuttsVoice, 'nano-jo');
+      expect(app.neuttsVoiceName, 'Jo');
+      expect(app.activeVoiceLabel, 'Jo');
+      expect(app.activeEngineLabel, 'NeuTTS Nano');
+      expect(app.engineSupportsPitch, isFalse);
+      expect(app.pitchSupportNote, contains('NeuTTS Nano'));
+      expect(app.engineUsesNativeSpeed, isFalse);
+      app.selectNeuttsVoice(NeuttsTts.nanoVoices[1]);
+      expect(app.engine, 'neutts_nano');
+      expect(app.neuttsVoice, 'nano-mateo');
+      expect(app.neuttsVoiceName, 'Mateo');
+      app.setActiveSpeed(1.4);
+      expect(app.cloudSpeed, 1.4);
+      expect(app.activeSpeed, 1.4);
+
+      app.setEngine('neutts_2e');
+      expect(app.neuttsVoice, '2e-emily-neutral');
+      expect(app.neuttsVoiceName, 'Emily · Neutral');
+      expect(app.activeVoiceLabel, 'Emily · Neutral');
+      expect(app.activeEngineLabel, 'NeuTTS 2E');
+      expect(app.pitchSupportNote, contains('emotion'));
+      app.selectNeuttsVoice(NeuttsTts.twoEVoices.firstWhere((v) => v.id == '2e-paul-sad'));
+      expect(app.engine, 'neutts_2e');
+      expect(app.neuttsVoice, '2e-paul-sad');
+      expect(app.activeVoiceLabel, 'Paul · Sad');
+      expect(app.activeSpeed, 1.4);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('lumen.v2.engine'), 'neutts_2e');
+      expect(prefs.getString('lumen.v2.neuttsVoice'), '2e-paul-sad');
+      expect(prefs.getString('lumen.v2.neuttsVoiceName'), 'Paul · Sad');
+
+      final saved = AppController();
+      await saved.load();
+      expect(saved.engine, 'neutts_2e');
+      expect(saved.neuttsVoice, '2e-paul-sad');
+      expect(saved.neuttsVoiceName, 'Paul · Sad');
+      expect(saved.activeSpeed, 1.4);
+
+      // Air has no built-in voice: it starts empty and says so.
+      app.setEngine('neutts_air');
+      expect(app.engine, 'neutts_air');
+      expect(app.neuttsVoice, '');
+      expect(app.activeVoiceLabel, 'Clone a voice');
+      expect(app.activeEngineLabel, 'NeuTTS Air');
+      expect(app.pitchSupportNote, contains('NeuTTS Air'));
+
+      app.setEngine('neutts');
+      expect(app.neuttsVoice, 'arthur');
+      expect(app.neuttsVoiceName, 'Arthur');
+      expect(app.activeEngineLabel, 'NeuTTS Mini 1');
+      app.dispose();
+      saved.dispose();
+    });
+
+    test('Nano built-in voices call infer with the bundled reference and the HF token', () async {
+      final wav = _wav(24000);
+      final bodies = <List<dynamic>>[];
+      final auths = <String?>[];
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (request.method == 'POST' && url == nanoBase + '/gradio_api/call/infer') {
+          auths.add(request.headers['authorization']);
+          bodies.add((jsonDecode(request.body) as Map<String, dynamic>)['data'] as List<dynamic>);
+          return http.Response(jsonEncode({'event_id': 'e1'}), 200);
+        }
+        if (request.method == 'GET' && url == nanoBase + '/gradio_api/call/infer/e1') {
+          auths.add(request.headers['authorization']);
+          return sse('event: complete\ndata: ' + jsonEncode([{'path': '/o.wav', 'url': nanoBase + '/gradio_api/file=/o.wav'}]) + '\n\n');
+        }
+        if (url == nanoBase + '/gradio_api/file=/o.wav') {
+          auths.add(request.headers['authorization']);
+          return http.Response.bytes(wav, 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final result = await NeuttsTts.synthesize(
+        text: 'Hola, ¿cómo estás?',
+        voice: 'nano-mateo',
+        engine: 'neutts_nano',
+        token: 'hf_test',
+        client: client,
+      );
+      expect(result.audio, wav);
+      expect(result.words, isEmpty);
+      expect(bodies.length, 1);
+      expect(bodies.single, [
+        NeuttsTts.nanoReferences[1].refText,
+        {'path': NeuttsTts.nanoReferences[1].refAudioPath, 'meta': {'_type': 'gradio.FileData'}},
+        'Hola, ¿cómo estás?',
+        'Spanish',
+      ]);
+      expect(auths, everyElement('Bearer hf_test'));
+    });
+
+    test('Nano built-in voices refresh a stale reference through update_defaults and retry', () async {
+      final wav = _wav(12000);
+      final inferBodies = <List<dynamic>>[];
+      final updates = <List<dynamic>>[];
+      final order = <String>[];
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (request.method == 'POST' && url == nanoBase + '/gradio_api/call/infer') {
+          inferBodies.add((jsonDecode(request.body) as Map<String, dynamic>)['data'] as List<dynamic>);
+          order.add('infer');
+          return http.Response(jsonEncode({'event_id': 'i' + inferBodies.length.toString()}), 200);
+        }
+        if (request.method == 'GET' && url.startsWith(nanoBase + '/gradio_api/call/infer/i')) {
+          final n = int.parse(url.substring(url.lastIndexOf('/i') + 2));
+          if (n == 1) {
+            order.add('error');
+            return sse('event: error\ndata: ' + jsonEncode({'error': "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/old/greta.wav'"}) + '\n\n');
+          }
+          return sse('event: complete\ndata: ' + jsonEncode([{'path': '/o.wav', 'url': nanoBase + '/gradio_api/file=/o.wav'}]) + '\n\n');
+        }
+        if (request.method == 'POST' && url == nanoBase + '/gradio_api/call/update_defaults') {
+          updates.add((jsonDecode(request.body) as Map<String, dynamic>)['data'] as List<dynamic>);
+          order.add('update_defaults');
+          return http.Response(jsonEncode({'event_id': 'u1'}), 200);
+        }
+        if (request.method == 'GET' && url == nanoBase + '/gradio_api/call/update_defaults/u1') {
+          return sse(
+            'event: complete\ndata: ' +
+                jsonEncode([
+                  'Ein frischer Referenztext.',
+                  {'path': '/tmp/new/greta.wav', 'meta': {'_type': 'gradio.FileData'}, 'url': nanoBase + '/gradio_api/file=/tmp/new/greta.wav'},
+                  'Standardtext',
+                ]) +
+                '\n\n',
+          );
+        }
+        if (url == nanoBase + '/gradio_api/file=/o.wav') return http.Response.bytes(wav, 200);
+        return http.Response('not found', 404);
+      });
+
+      final result = await NeuttsTts.synthesize(text: 'Hallo zusammen.', voice: 'nano-greta', engine: 'neutts_nano', client: client);
+      expect(result.audio, wav);
+      expect(order, ['infer', 'error', 'update_defaults', 'infer']);
+      expect(updates.single, ['German']);
+      expect(inferBodies.length, 2);
+      expect(inferBodies[0][0], NeuttsTts.nanoReferences[2].refText);
+      expect((inferBodies[0][1] as Map)['path'], NeuttsTts.nanoReferences[2].refAudioPath);
+      expect(inferBodies[1], [
+        'Ein frischer Referenztext.',
+        {'path': '/tmp/new/greta.wav', 'meta': {'_type': 'gradio.FileData'}, 'url': nanoBase + '/gradio_api/file=/tmp/new/greta.wav'},
+        'Hallo zusammen.',
+        'German',
+      ]);
+
+      // The refreshed reference is reused for the next sentence without
+      // calling update_defaults again.
+      final again = await NeuttsTts.synthesize(text: 'Noch ein Satz.', voice: 'nano-greta', engine: 'neutts_nano', client: client);
+      expect(again.audio, wav);
+      expect(updates.length, 1);
+      expect(inferBodies.length, 3);
+      expect(inferBodies[2][0], 'Ein frischer Referenztext.');
+      expect((inferBodies[2][1] as Map)['path'], '/tmp/new/greta.wav');
+    });
+
+    test('2E synthesizes with the chosen speaker, emotion and token', () async {
+      final wav = _wav(24000);
+      final bodies = <List<dynamic>>[];
+      final auths = <String?>[];
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (request.method == 'POST' && url == twoEBase + '/gradio_api/call/infer') {
+          auths.add(request.headers['authorization']);
+          bodies.add((jsonDecode(request.body) as Map<String, dynamic>)['data'] as List<dynamic>);
+          return http.Response(jsonEncode({'event_id': 'e1'}), 200);
+        }
+        if (request.method == 'GET' && url == twoEBase + '/gradio_api/call/infer/e1') {
+          auths.add(request.headers['authorization']);
+          return sse('event: complete\ndata: ' + jsonEncode([{'path': '/o.wav', 'url': twoEBase + '/gradio_api/file=/o.wav'}]) + '\n\n');
+        }
+        if (url == twoEBase + '/gradio_api/file=/o.wav') {
+          auths.add(request.headers['authorization']);
+          return http.Response.bytes(wav, 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final result = await NeuttsTts.synthesize(
+        text: 'I am thrilled!',
+        voice: '2e-paul-happy',
+        engine: 'neutts_2e',
+        token: 'hf_2e',
+        client: client,
+      );
+      expect(result.audio, wav);
+      expect(result.words, isEmpty);
+      expect(bodies.single, ['I am thrilled!', 'paul', 'happy', 1.0, 50]);
+      expect(auths, everyElement('Bearer hf_2e'));
+
+      // Unknown 2E ids fall back to Emily · Neutral rather than crashing.
+      bodies.clear();
+      final fallbackClient = MockClient((request) async {
+        final url = request.url.toString();
+        if (request.method == 'POST' && url == twoEBase + '/gradio_api/call/infer') {
+          bodies.add((jsonDecode(request.body) as Map<String, dynamic>)['data'] as List<dynamic>);
+          return http.Response(jsonEncode({'event_id': 'f1'}), 200);
+        }
+        if (request.method == 'GET' && url == twoEBase + '/gradio_api/call/infer/f1') {
+          return sse('event: complete\ndata: ' + jsonEncode([{'path': '/o.wav', 'url': twoEBase + '/gradio_api/file=/o.wav'}]) + '\n\n');
+        }
+        if (url == twoEBase + '/gradio_api/file=/o.wav') return http.Response.bytes(wav, 200);
+        return http.Response('not found', 404);
+      });
+      await NeuttsTts.synthesize(text: 'Hello', voice: 'unknown', engine: 'neutts_2e', client: fallbackClient);
+      expect(bodies.single.sublist(1, 3), ['emily', 'neutral']);
+    });
+
+    test('Air without a cloned voice explains what to do instead of speaking', () async {
+      var calls = 0;
+      final client = MockClient((request) async {
+        calls++;
+        return http.Response('should not be called', 500);
+      });
+      await expectLater(
+        NeuttsTts.synthesize(text: 'Hello', voice: '', engine: 'neutts_air', client: client),
+        throwsA(isA<GradioTtsException>().having((e) => e.message, 'message', contains('only speaks cloned voices'))),
+      );
+      expect(calls, 0);
+    });
+  });
+
   group('ElevenLabs alignment', () {
     test('character alignment becomes whole-word timings', () {
       final words = ElevenLabsApi.wordsFromAlignment({
@@ -2460,7 +2809,14 @@ void main() {
   });
   group('NeuTTS voice cloning', () {
     const base = 'https://neuphonic-neutts-mini-1.hf.space';
+    const airBase = 'https://neuphonic-neutts-air.hf.space';
+    const nanoBase = 'https://neuphonic-neutts-nano-multilingual-collection.hf.space';
     const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+
+    setUp(() {
+      NeuttsTts.debugClearUploadCache();
+      NeuttsTts.debugResetNanoDefaults();
+    });
 
     void mockPathProvider(Directory dir) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(pathChannel, (call) async {
@@ -2520,9 +2876,11 @@ void main() {
       expect(vo.id, 'clone-1');
       expect(vo.engine, 'neutts');
       expect(vo.locale, 'en');
-      expect(vo.tags, ['NeuTTS Mini 1', 'English', 'Cloned']);
+      expect(vo.tags, ['NeuTTS', 'English', 'Cloned']);
       expect(NeuttsTts.languageNameFor(vo), 'English');
       expect(vo.description, contains('English'));
+      expect(vo.description, contains('NeuTTS Air'));
+      expect(vo.description, contains('NeuTTS Nano'));
 
       final de = NeuttsClone.fromJson({...json, 'language': 'de', 'file': 'a.wav'}, 'C:/docs')!;
       expect(de.languageName, 'German');
@@ -2638,14 +2996,14 @@ void main() {
       );
     });
 
-    test('cloned voice uploads the sample once and sends the clone body for every chunk', () async {
+    test('a Mini 1 clone keeps its payload, word timings and upload cache across chunks', () async {
       final dir = tempDir('neutts_clone_');
       final sample = File(dir.path + Platform.pathSeparator + 'sample.m4a')..writeAsBytesSync(List<int>.generate(32, (i) => i));
       final clone = NeuttsClone(
         id: 'clone-abc',
-        name: 'My narrator',
-        languageCode: 'en',
-        transcript: 'This is my sample.',
+        name: 'La voce',
+        languageCode: 'it',
+        transcript: 'Questo è il mio campione.',
         audioPath: sample.path,
         durationMs: 6000,
       );
@@ -2696,14 +3054,14 @@ void main() {
       expect(bodies[1][0], long2);
       for (final body in bodies) {
         expect(body.sublist(1), [
-          'English',
+          'Italian',
           'Clone from a recording',
-          'My narrator',
+          'La voce',
           {
             'path': '/tmp/gradio/xyz/clone-abc.m4a',
             'meta': {'_type': 'gradio.FileData'},
           },
-          'This is my sample.',
+          'Questo è il mio campione.',
           '',
         ]);
       }
@@ -2714,7 +3072,83 @@ void main() {
       expect(result.words[1].endMs, 1250);
     });
 
-    test('a sample the Space has deleted is uploaded again, and a second failure is explained', () async {
+    test('an English clone uploads once to Air, sends the reference body and reuses the upload across calls', () async {
+      final dir = tempDir('neutts_clone_air_');
+      final sample = File(dir.path + Platform.pathSeparator + 'sample.m4a')..writeAsBytesSync(List<int>.generate(32, (i) => i));
+      final clone = NeuttsClone(
+        id: 'clone-abc',
+        name: 'My narrator',
+        languageCode: 'en',
+        transcript: 'This is my sample.',
+        audioPath: sample.path,
+        durationMs: 6000,
+      );
+      final long1 = 'A' * 290;
+      final long2 = 'B' * 20;
+      final audio1 = _wav(24000);
+      final audio2 = _wav(12000);
+      final uploads = <String>[];
+      final bodies = <List<dynamic>>[];
+      http.Response sse(String body) => http.Response(body, 200, headers: {'content-type': 'text/event-stream'});
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (request.method == 'POST' && url == airBase + '/gradio_api/upload') {
+          uploads.add(utf8.decode(request.bodyBytes, allowMalformed: true));
+          return http.Response(jsonEncode(['/tmp/gradio/xyz/clone-abc.m4a']), 200);
+        }
+        if (request.method == 'POST' && url == airBase + '/gradio_api/call/predict') {
+          bodies.add((jsonDecode(request.body) as Map<String, dynamic>)['data'] as List<dynamic>);
+          return http.Response(jsonEncode({'event_id': 'p' + bodies.length.toString()}), 200);
+        }
+        if (request.method == 'GET' && url.startsWith(airBase + '/gradio_api/call/predict/p')) {
+          final n = int.parse(url.substring(url.lastIndexOf('/p') + 2));
+          final path = '/o$n.wav';
+          return sse('event: complete\ndata: ' + jsonEncode([{'path': path, 'url': airBase + '/gradio_api/file=' + path}]) + '\n\n');
+        }
+        if (request.method == 'GET' && url.startsWith(airBase + '/gradio_api/file=/o')) {
+          final n = int.parse(url.substring(url.lastIndexOf('/o') + 2).replaceAll('.wav', ''));
+          return http.Response.bytes(n.isOdd ? audio1 : audio2, 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final result = await NeuttsTts.synthesize(text: long1 + ' ' + long2, voice: clone.id, clone: clone, engine: 'neutts_air', client: client);
+      expect(uploads.length, 1, reason: 'the sample is uploaded once and reused for every chunk');
+      expect(uploads.single, contains('name="files"'));
+      expect(uploads.single, contains('filename="clone-abc.m4a"'));
+      expect(bodies.length, 2);
+      expect(bodies[0], [
+        'This is my sample.',
+        {
+          'path': '/tmp/gradio/xyz/clone-abc.m4a',
+          'meta': {'_type': 'gradio.FileData'},
+        },
+        long1,
+      ]);
+      expect(bodies[1][0], 'This is my sample.');
+      expect((bodies[1][1] as Map<String, dynamic>)['path'], '/tmp/gradio/xyz/clone-abc.m4a');
+      expect(bodies[1][2], long2);
+      expect(result.audio.length, 44 + 48000 + 24000);
+      expect(result.words, isEmpty, reason: 'Air returns audio only');
+
+      // A later paragraph (a separate synthesis call) reuses the uploaded
+      // sample instead of sending the recording again.
+      final next = await NeuttsTts.synthesize(text: 'Another paragraph.', voice: clone.id, clone: clone, engine: 'neutts_air', client: client);
+      expect(uploads.length, 1, reason: 'the cached upload is reused across calls');
+      expect(bodies.length, 3);
+      expect(bodies[2], [
+        'This is my sample.',
+        {
+          'path': '/tmp/gradio/xyz/clone-abc.m4a',
+          'meta': {'_type': 'gradio.FileData'},
+        },
+        'Another paragraph.',
+      ]);
+      expect(next.audio.length, audio1.length);
+      expect(next.words, isEmpty);
+    });
+
+    test('a German clone runs on Nano, re-uploads a deleted sample and explains a second failure', () async {
       final dir = tempDir('neutts_clone_stale_');
       final sample = File(dir.path + Platform.pathSeparator + 'p.wav')..writeAsBytesSync(_wav(1000));
       final clone = NeuttsClone(
@@ -2727,33 +3161,26 @@ void main() {
       final clip = _wav(12000);
       http.Response sse(String body) => http.Response(body, 200, headers: {'content-type': 'text/event-stream'});
 
-      MockClient staleClient({required bool recover, required List<int> uploads, required List<List<dynamic>> bodies}) {
+      MockClient staleClient({required bool recover, required String tag, required List<int> uploads, required List<List<dynamic>> bodies}) {
         return MockClient((request) async {
           final url = request.url.toString();
-          if (request.method == 'POST' && url == base + '/gradio_api/upload') {
+          if (request.method == 'POST' && url == nanoBase + '/gradio_api/upload') {
             uploads.add(1);
-            return http.Response(jsonEncode(['/tmp/gradio/run' + uploads.length.toString() + '/clone-retry.wav']), 200);
+            return http.Response(jsonEncode(['/tmp/gradio/$tag${uploads.length}/clone-retry.wav']), 200);
           }
-          if (request.method == 'POST' && url == base + '/gradio_api/call/generate') {
+          if (request.method == 'POST' && url == nanoBase + '/gradio_api/call/infer') {
             final data = (jsonDecode(request.body) as Map<String, dynamic>)['data'] as List<dynamic>;
             bodies.add(data);
             return http.Response(jsonEncode({'event_id': 'e' + bodies.length.toString()}), 200);
           }
-          if (request.method == 'GET' && url == base + '/gradio_api/call/generate/e1') {
-            return sse('event: error\ndata: ' + jsonEncode({'error': 'This voice sample has been deleted: upload or record it again.'}) + '\n\n');
-          }
-          if (request.method == 'GET' && url == base + '/gradio_api/call/generate/e2') {
-            if (!recover) {
+          if (request.method == 'GET' && url.startsWith(nanoBase + '/gradio_api/call/infer/e')) {
+            final n = int.parse(url.substring(url.lastIndexOf('/e') + 2));
+            if (!recover || n == 1) {
               return sse('event: error\ndata: ' + jsonEncode({'error': 'This voice sample has been deleted: upload or record it again.'}) + '\n\n');
             }
-            return sse(
-              'event: generating\n'
-              'data: ' + jsonEncode([[{'k': 1, 'w': [['Hallo', 0, 0.3]]}], []]) + '\n\n'
-              'event: complete\n'
-              'data: ' + jsonEncode([null, {'path': '/o.wav', 'url': base + '/gradio_api/file=/o.wav'}]) + '\n\n',
-            );
+            return sse('event: complete\ndata: ' + jsonEncode([{'path': '/o.wav', 'url': nanoBase + '/gradio_api/file=/o.wav'}]) + '\n\n');
           }
-          if (url == base + '/gradio_api/file=/o.wav') return http.Response.bytes(clip, 200);
+          if (url == nanoBase + '/gradio_api/file=/o.wav') return http.Response.bytes(clip, 200);
           return http.Response('not found', 404);
         });
       }
@@ -2762,32 +3189,41 @@ void main() {
       // and the retry succeeds with the new server path and the German voice.
       final uploads = <int>[];
       final bodies = <List<dynamic>>[];
-      final ok = await NeuttsTts.synthesize(text: 'Hallo zusammen.', voice: clone.id, clone: clone, client: staleClient(recover: true, uploads: uploads, bodies: bodies));
-      expect(ok.audio.length, clip.length);
-      expect(ok.words.single.text, 'Hallo');
-      expect(ok.words.single.endMs, 300);
+      final ok = await NeuttsTts.synthesize(text: 'Hallo zusammen.', voice: clone.id, clone: clone, engine: 'neutts_nano', client: staleClient(recover: true, tag: 'a', uploads: uploads, bodies: bodies));
+      expect(ok.audio, clip);
+      expect(ok.words, isEmpty);
       expect(uploads.length, 2);
       expect(bodies.length, 2);
-      expect((bodies.first[4] as Map<String, dynamic>)['path'], '/tmp/gradio/run1/clone-retry.wav');
-      expect((bodies.last[4] as Map<String, dynamic>)['path'], '/tmp/gradio/run2/clone-retry.wav');
-      expect(bodies.first[1], 'German');
-      expect(bodies.first[5], 'Hallo zusammen.');
-      expect(bodies.first[0], 'Hallo zusammen.');
+      expect(bodies.first, [
+        'Hallo zusammen.',
+        {
+          'path': '/tmp/gradio/a1/clone-retry.wav',
+          'meta': {'_type': 'gradio.FileData'},
+        },
+        'Hallo zusammen.',
+        'German',
+      ]);
+      expect((bodies.last[1] as Map<String, dynamic>)['path'], '/tmp/gradio/a2/clone-retry.wav');
+      expect((bodies.last[1] as Map<String, dynamic>)['meta'], {'_type': 'gradio.FileData'});
+      expect(bodies.last[2], 'Hallo zusammen.');
+      expect(bodies.last[3], 'German');
 
-      // Second try: even the fresh upload is reported gone, so the reader gets
-      // one plain explanation instead of a raw server string.
+      // Second try: the cached sample is reported gone; it is uploaded once
+      // more, reported gone again, and the reader gets one plain explanation.
       final uploads2 = <int>[];
       final bodies2 = <List<dynamic>>[];
       await expectLater(
-        NeuttsTts.synthesize(text: 'Hallo zusammen.', voice: clone.id, clone: clone, client: staleClient(recover: false, uploads: uploads2, bodies: bodies2)),
+        NeuttsTts.synthesize(text: 'Hallo zusammen.', voice: clone.id, clone: clone, engine: 'neutts_nano', client: staleClient(recover: false, tag: 'b', uploads: uploads2, bodies: bodies2)),
         throwsA(isA<GradioTtsException>().having(
           (e) => e.message,
           'message',
-          'NeuTTS Mini 1 could not keep the sample for the cloned voice "Retry voice" on its server. Try again in a moment.',
+          'NeuTTS Nano could not keep the sample for the cloned voice "Retry voice" on its server. Try again in a moment.',
         )),
       );
-      expect(uploads2.length, 2);
+      expect(uploads2.length, 1, reason: 'the warm cache was tried first, then a fresh upload');
       expect(bodies2.length, 2);
+      expect((bodies2.first[1] as Map<String, dynamic>)['path'], '/tmp/gradio/a2/clone-retry.wav');
+      expect((bodies2.last[1] as Map<String, dynamic>)['path'], '/tmp/gradio/b1/clone-retry.wav');
     });
 
     test('a cloned voice whose sample file is missing explains what to do', () async {
@@ -2851,13 +3287,16 @@ void main() {
       expect(File(clone.audioPath).existsSync(), isTrue);
       expect(File(clone.audioPath).readAsBytesSync(), wav);
       expect(app.neuttsClones.length, 1);
-      // The new clone becomes the active NeuTTS voice straight away.
+      // The new clone becomes the active NeuTTS voice straight away, on the
+      // model that speaks its language: English clones run on Air.
       expect(app.neuttsVoice, clone.id);
       expect(app.neuttsVoiceName, 'My narrator');
-      expect(app.engine, 'neutts');
+      expect(app.engine, 'neutts_air');
+      expect(app.activeEngineLabel, 'NeuTTS Air');
       expect(app.activeNeuttsClone?.id, clone.id);
       expect(app.activeVoiceLabel, 'My narrator');
       final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('lumen.v2.engine'), 'neutts_air');
       expect(prefs.getString('lumen.v2.neuttsVoice'), clone.id);
       expect(prefs.getString('lumen.v2.neuttsVoiceName'), 'My narrator');
       final rawSaved = prefs.getString('lumen.v2.neuttsClones')!;
@@ -2873,21 +3312,27 @@ void main() {
       expect(again.neuttsClones.single.transcript, 'Hello from my own recording.');
       expect(again.neuttsClones.single.audioPath, clone.audioPath);
       expect(again.neuttsClones.single.durationMs, 6200);
+      expect(again.engine, 'neutts_air');
       expect(again.neuttsVoice, clone.id);
       expect(again.neuttsVoiceName, 'My narrator');
       expect(again.activeNeuttsClone?.name, 'My narrator');
 
+      // Deleting the only English clone leaves Air with no voices, so the
+      // reader falls back to Mini 1 with Arthur.
       await again.removeNeuttsClone(clone.id);
       expect(again.neuttsClones, isEmpty);
+      expect(again.engine, 'neutts');
+      expect(again.activeEngineLabel, 'NeuTTS Mini 1');
       expect(again.neuttsVoice, 'arthur');
       expect(again.neuttsVoiceName, 'Arthur');
       expect(again.activeNeuttsClone, isNull);
       expect(File(clone.audioPath).existsSync(), isFalse);
 
-      // Reloading after removal keeps Arthur and drops the old entry.
+      // Reloading after removal keeps Mini 1 and Arthur and drops the old entry.
       final third = AppController();
       await third.load();
       expect(third.neuttsClones, isEmpty);
+      expect(third.engine, 'neutts');
       expect(third.neuttsVoice, 'arthur');
       expect(third.neuttsVoiceName, 'Arthur');
 
@@ -2932,14 +3377,20 @@ void main() {
       expect(app.neuttsVoice, 'arthur');
       expect(app.engine, 'edge');
 
-      // A later good call clears the previous error.
+      // A later good call clears the previous error and opens the model that
+      // speaks its language: French runs on Nano.
       final ok = await app.addNeuttsClone(name: 'Voice', transcript: 'Words', languageCode: 'fr', sourcePath: wav.path, durationMs: 0);
       expect(ok, isNotNull);
       expect(app.lastCloneError, isNull);
       expect(ok!.languageName, 'French');
-      // Unknown language codes fall back to English.
+      expect(app.engine, 'neutts_nano');
+      expect(app.neuttsVoice, ok.id);
+      expect(app.activeEngineLabel, 'NeuTTS Nano');
+      // Unknown language codes fall back to English, which runs on Air.
       final fallback = await app.addNeuttsClone(name: 'Other', transcript: 'More', languageCode: 'xx', sourcePath: wav.path);
       expect(fallback!.languageCode, 'en');
+      expect(app.engine, 'neutts_air');
+      expect(app.neuttsVoice, fallback.id);
       expect(app.neuttsClones.length, 2);
       app.dispose();
     });
@@ -2956,12 +3407,15 @@ void main() {
       await app.load();
       final clone = await app.addNeuttsClone(name: 'Gone', transcript: 'Bye', languageCode: 'en', sourcePath: wav.path, durationMs: 3000);
       expect(clone, isNotNull);
+      expect(app.engine, 'neutts_air');
       File(clone!.audioPath).deleteSync();
 
       final again = AppController();
       await again.load();
       expect(again.neuttsClones, isEmpty);
-      // The missing clone was selected, so Arthur takes over again.
+      // The missing clone was selected on Air; with no English clone left,
+      // Mini 1 takes over with Arthur instead of an empty Air voice.
+      expect(again.engine, 'neutts');
       expect(again.neuttsVoice, 'arthur');
       expect(again.neuttsVoiceName, 'Arthur');
       expect(again.activeNeuttsClone, isNull);
@@ -3008,37 +3462,24 @@ void main() {
       await tester.tap(find.text('Open picker'));
       await tester.pumpAndSettle();
 
-      // The NeuTTS section explains the two built-in English voices and the
-      // cloning route, and offers the Clone a voice button.
-      expect(find.textContaining('Arthur and Nora are the built-in English voices'), findsOneWidget);
-      expect(find.textContaining('clone any voice you have the right to use'), findsOneWidget);
+      // The English clone opens on NeuTTS Air, the fast clone-only model: the
+      // picker explains that, lists the clone with its Cloned tag and delete
+      // button, and offers no unrelated built-in voices.
+      expect(app.engine, 'neutts_air');
+      expect(find.textContaining('fast English voice-cloning model'), findsOneWidget);
+      expect(find.textContaining('has no built-in voices'), findsOneWidget);
       expect(find.text('Clone a voice'), findsOneWidget);
-
-      // The cloned voice comes before the built-in voices and carries the
-      // Cloned tag and a delete button.
       expect(find.text('My narrator'), findsOneWidget);
       expect(find.text('Cloned'), findsOneWidget);
       expect(find.byTooltip('Delete cloned voice'), findsOneWidget);
-      expect(tester.getTopLeft(find.text('My narrator')).dy, lessThan(tester.getTopLeft(find.text('Arthur')).dy));
-
-      // The English filter keeps the cloned voice listed; German hides it.
-      await tester.tap(find.text('English'));
-      await tester.pumpAndSettle();
-      expect(find.text('My narrator'), findsOneWidget);
-      expect(find.text('Arthur'), findsOneWidget);
-      await tester.tap(find.text('German'));
-      await tester.pumpAndSettle();
-      expect(find.text('My narrator'), findsNothing);
-      expect(find.text('Jonas'), findsOneWidget);
-      await tester.tap(find.text('All'));
-      await tester.pumpAndSettle();
-      expect(find.text('My narrator'), findsOneWidget);
+      expect(find.text('Arthur'), findsNothing);
 
       // The clone sheet opens with the rights note and the empty-sample guard.
       await tester.tap(find.text('Clone a voice'));
       await tester.pumpAndSettle();
       expect(find.text('Clone a voice for NeuTTS'), findsOneWidget);
       expect(find.textContaining('Only clone a voice you have the right to use.'), findsOneWidget);
+      expect(find.textContaining('Recordings are saved as lossless 24 kHz WAV'), findsOneWidget);
       expect(find.text('Record sample'), findsOneWidget);
       expect(find.text('Import audio'), findsOneWidget);
       expect(find.text('English'), findsWidgets);
@@ -3054,7 +3495,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Clone a voice for NeuTTS'), findsNothing);
 
-      // Deleting asks first, then removes the clone and falls back to Arthur.
+      // Deleting asks first, then removes the clone. With no English clone
+      // left, Air falls back to Mini 1 with Arthur and its built-in voices.
       await tester.tap(find.byTooltip('Delete cloned voice'));
       await tester.pumpAndSettle();
       expect(find.text('Delete cloned voice?'), findsOneWidget);
@@ -3062,11 +3504,23 @@ void main() {
       await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
       expect(app.neuttsClones, isEmpty);
+      expect(app.engine, 'neutts');
       expect(app.neuttsVoice, 'arthur');
       expect(app.neuttsVoiceName, 'Arthur');
       expect(find.text('My narrator'), findsNothing);
       expect(find.byTooltip('Delete cloned voice'), findsNothing);
       expect(find.text('Cloned'), findsNothing);
+      expect(find.textContaining('Arthur and Nora are the built-in English voices'), findsOneWidget);
+      expect(find.textContaining('Italian, Japanese, Korean, Portuguese and Chinese clones stay on Mini 1'), findsOneWidget);
+      expect(find.text('Arthur'), findsOneWidget);
+
+      // The Mini 1 language filters still narrow the 20 built-in voices.
+      await tester.tap(find.text('German'));
+      await tester.pumpAndSettle();
+      expect(find.text('Jonas'), findsOneWidget);
+      expect(find.text('Arthur'), findsNothing);
+      await tester.tap(find.text('All'));
+      await tester.pumpAndSettle();
       expect(find.text('Arthur'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());

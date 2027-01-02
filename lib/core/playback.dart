@@ -1006,7 +1006,10 @@ class PlaybackController extends ChangeNotifier {
         voice = '${app.chatterboxVoice}|${app.hfToken.isEmpty ? 'anon' : 'token'}';
         break;
       case 'neutts':
-        voice = app.neuttsVoice;
+      case 'neutts_nano':
+      case 'neutts_air':
+      case 'neutts_2e':
+        voice = '${app.neuttsVoice}|${app.hfToken.isEmpty ? 'anon' : 'token'}';
         break;
       case 'device':
         voice = '${app.deviceVoiceName}|${app.deviceVoiceLocale}';
@@ -1018,7 +1021,7 @@ class PlaybackController extends ChangeNotifier {
     // the dictionary signature is part of the key and respelled words land in
     // their own cache entries.
     final spoken = SpokenText.from(text, app.pronunciations).spoken;
-    return sha1.convert(utf8.encode('v4|${app.engine}|$voice|${pronunciationSignature(app.pronunciations)}|$spoken')).toString();
+    return sha1.convert(utf8.encode('v5|${app.engine}|$voice|${pronunciationSignature(app.pronunciations)}|$spoken')).toString();
   }
 
   /// Edge, Callum-like (which runs on Edge Neural) and ElevenLabs return MP3;
@@ -1028,7 +1031,14 @@ class PlaybackController extends ChangeNotifier {
   String _clipExtension(String engine) => (engine == 'edge' || engine == 'eleven' || engine == 'callum') ? 'mp3' : 'wav';
 
   /// Engines whose service reports word timings that ship as a sidecar file.
-  bool _hasWordTimings(String engine) => engine == 'edge' || engine == 'callum' || engine == 'neutts' || engine == 'eleven';
+  bool _hasWordTimings(String engine) =>
+      engine == 'edge' ||
+      engine == 'callum' ||
+      engine == 'neutts' ||
+      engine == 'neutts_nano' ||
+      engine == 'neutts_air' ||
+      engine == 'neutts_2e' ||
+      engine == 'eleven';
 
   Future<_Clip> _getClip(AppController app, String text, int paragraphIndex) async {
     final key = _cacheKey(app, text);
@@ -1123,9 +1133,20 @@ class PlaybackController extends ChangeNotifier {
       case 'supertonic':
         return _Synth(await SupertonicTts.synthesize(text: spoken, voice: app.supertonicVoice));
       case 'neutts':
-        // A clone carries its own sample and transcript; the Space uploads
-        // the sample before speaking with it. Built-in voices pass null.
-        final result = await NeuttsTts.synthesize(text: spoken, voice: app.neuttsVoice, clone: app.activeNeuttsClone);
+      case 'neutts_nano':
+      case 'neutts_air':
+      case 'neutts_2e':
+        // A clone carries its own sample and transcript and is routed to the
+        // best backend for its language (Air / Nano / Mini 1); built-in
+        // voices use the selected model. The Hugging Face token, when set, is
+        // only used by the ZeroGPU models.
+        final result = await NeuttsTts.synthesize(
+          text: spoken,
+          voice: app.neuttsVoice,
+          clone: app.activeNeuttsClone,
+          engine: app.engine,
+          token: app.hfToken.isEmpty ? null : app.hfToken,
+        );
         return _Synth(result.audio, result.words);
       case 'chatterbox':
         return _Synth(await ChatterboxTts.synthesize(text: spoken, token: app.hfToken.trim().isEmpty ? null : app.hfToken.trim()));

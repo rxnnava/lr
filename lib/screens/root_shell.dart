@@ -4,6 +4,7 @@ import '../core/app_controller.dart';
 import '../core/scope.dart';
 import '../theme.dart';
 import '../widgets/glass.dart';
+import '../widgets/native_glass.dart';
 import '../widgets/tab_glyph.dart';
 import 'atsu_screen.dart';
 import 'home_screen.dart';
@@ -62,6 +63,7 @@ class _RootShellState extends State<RootShell> {
   @override
   Widget build(BuildContext context) {
     final app = LumenScope.of(context).app;
+    final c = context.lc;
     final tabs = app.visibleTabs;
     if (!tabs.contains(_current)) {
       _current = tabs.contains('home') ? 'home' : tabs.first;
@@ -88,12 +90,12 @@ class _RootShellState extends State<RootShell> {
               ],
             ),
           ),
-          // Floating Liquid Glass tab bar: a clear, slightly dimmed glass
-          // capsule with a soft accent-tinted pill at rest and a completely
-          // clear liquid drop - refracting, magnifying and rainbow-fringed -
-          // while it is dragged across the tabs. The bar is drawn in Flutter
-          // on every platform so the drop can bend the icons and labels
-          // underneath it and highlight the one it is over in the accent.
+          // Floating Apple Books-style Liquid Glass tab bar: a neutral,
+          // softly frosted capsule with a light glass selection pill and a
+          // clear liquid drop while it is dragged across the tabs. On iOS 26+
+          // the real UIKit UIGlassEffect bar is used; everywhere else, on
+          // older iOS and when Liquid Glass is off in Settings, the Flutter
+          // shader bar is the fallback.
           if (tabs.length > 1)
             Align(
               alignment: Alignment.bottomCenter,
@@ -102,14 +104,16 @@ class _RootShellState extends State<RootShell> {
                 minimum: const EdgeInsets.only(bottom: 8),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 14),
-                  // The shader bar is used on every platform: its lens is
-                  // what lets the moving drop actually refract the icons and
-                  // labels and split the rim into colour, which UIKit's
-                  // UIGlassEffect does not do.
-                  child: _LiquidTabBar(
+                  child: NativeGlassTabBar(
                     tabs: tabs,
                     current: _current,
                     onSelect: _select,
+                    enabled: c.glassEnabled,
+                    fallback: _LiquidTabBar(
+                      tabs: tabs,
+                      current: _current,
+                      onSelect: _select,
+                    ),
                   ),
                 ),
               ),
@@ -120,15 +124,15 @@ class _RootShellState extends State<RootShell> {
   }
 }
 
-/// Apple-Liquid-Glass bottom bar. At rest it is a capsule of clear, slightly
-/// dimmed glass over the content: the selected tab sits on a soft,
-/// accent-tinted pill and its icon and label are drawn in the accent colour.
-/// When the pill is dragged it turns into a completely clear drop of liquid
-/// glass - no fill and no tint - swelling and stretching with the drag speed
-/// while its own lens bends the icons and labels underneath, fringed with
-/// chromatic and rainbow dispersion at the rim. Whichever tab is under the
-/// drop is highlighted in the accent colour live. On release the drop thins
-/// and settles with a gentle overshoot, and the tinted pill fades back in.
+/// Apple Books-style bottom bar drawn with Liquid Glass. At rest it is a
+/// neutral, softly frosted capsule over the content: the selected tab sits on
+/// a quiet, light glass pill and its icon and label are drawn in the accent
+/// colour. When the pill is dragged it becomes a clear drop of liquid glass -
+/// no fill and no tint - swelling and stretching slightly with the drag speed
+/// while its own restrained lens bends the icons and labels underneath.
+/// Whichever tab is under the drop is highlighted in the accent colour live.
+/// On release the drop settles with a gentle overshoot and the light glass
+/// pill fades back in.
 class _LiquidTabBar extends StatefulWidget {
   final List<String> tabs;
   final String current;
@@ -227,12 +231,12 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
     final pillRadius = (_height - 2 - _inset * 2) / 2;
     final rimTop = Colors.white.withValues(alpha: dark ? (c.pureBlack ? 0.26 : 0.32) : 0.95);
     final rimBottom = dark ? Colors.white.withValues(alpha: 0.08) : c.border;
-    // The bar sits a little dimmer than the content behind it, like a frosted
-    // capsule over artwork, while the pill resting on it stays the brighter,
-    // clearly defined piece.
+    // Apple Books-style neutral capsule: a soft frosted tint, dark enough to
+    // keep the labels legible over book covers in dark mode and a milky white
+    // veil in light mode, while the resting pill sits slightly brighter on top.
     final barTint = dark
-        ? Colors.black.withValues(alpha: c.pureBlack ? 0.22 : 0.17)
-        : Colors.black.withValues(alpha: 0.06);
+        ? Colors.black.withValues(alpha: c.pureBlack ? 0.42 : 0.34)
+        : Colors.white.withValues(alpha: 0.62);
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(radius),
@@ -246,17 +250,17 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
       child: LiquidGlass(
         key: const ValueKey('liquid-tab-bar-glass'),
         radius: radius - 1,
-        // Crystal clear: no frost and no fill at all, so the only thing
-        // between the eye and the backdrop is the lens itself. The bar
-        // magnifies what is behind it only slightly (zoom) and gives the
-        // whole capsule outline an even refracting rim with a chromatic
-        // split; a quiet prismatic glow and the thin lit hairline finish it.
-        blur: 0,
-        zoom: 1.06,
-        refract: 18,
-        dispersion: 0.24,
+        // Neutral Apple-like glass: a soft frost, a very slight zoom and a
+        // thin even refracting rim with restrained dispersion. The specular
+        // highlight is white, never coloured; the 1px lit hairline finishes it.
+        blur: 18,
+        zoom: 1.02,
+        refract: 12,
+        dispersion: 0.06,
         rim: 0.58,
-        prism: 0.30,
+        prism: 0.25,
+        saturate: 1.10,
+        turbulence: 0.12,
         child: Container(
           height: _height - 2,
           decoration: BoxDecoration(
@@ -359,9 +363,9 @@ class _LiquidTabBarState extends State<_LiquidTabBar> {
   }
 }
 
-/// The pill at rest: a soft capsule tinted with the accent colour, sitting
-/// beneath the active icon and label. It is deliberately not a clear lens -
-/// the liquid drop only appears while the selection is being dragged.
+/// The pill at rest: a quiet, neutral glass capsule sitting beneath the active
+/// icon and label, like the selected-tab bubble in Apple Books. The accent
+/// lives in the selected glyph and label, not in a coloured fill.
 class _RestingPill extends StatelessWidget {
   final double radius;
   const _RestingPill({required this.radius});
@@ -373,15 +377,11 @@ class _RestingPill extends StatelessWidget {
     final Color fill;
     final Color edge;
     if (dark) {
-      // Muted accent-tinted neutral: enough lavender to belong to the active
-      // tab, quiet enough that the accent glyph on top stays the brightest
-      // thing on the bar.
-      final base = Color.lerp(c.accent, c.glassStrong, c.pureBlack ? 0.56 : 0.62)!;
-      fill = Color.lerp(base, Colors.white, 0.10)!.withValues(alpha: 0.86);
-      edge = Color.lerp(c.accent, Colors.white, 0.30)!.withValues(alpha: 0.42);
+      fill = Colors.white.withValues(alpha: c.pureBlack ? 0.11 : 0.15);
+      edge = Colors.white.withValues(alpha: c.pureBlack ? 0.22 : 0.30);
     } else {
-      fill = Color.lerp(c.accent, Colors.white, 0.80)!.withValues(alpha: 0.90);
-      edge = c.accent.withValues(alpha: 0.28);
+      fill = Colors.white.withValues(alpha: 0.86);
+      edge = Colors.black.withValues(alpha: 0.06);
     }
     return DecoratedBox(
       key: const ValueKey('tab-rest-pill-fill'),
@@ -391,7 +391,7 @@ class _RestingPill extends StatelessWidget {
         border: Border.all(color: edge, width: 1),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: dark ? 0.28 : 0.08),
+            color: Colors.black.withValues(alpha: dark ? 0.24 : 0.10),
             blurRadius: 10,
             offset: const Offset(0, 3),
           ),
@@ -401,11 +401,11 @@ class _RestingPill extends StatelessWidget {
   }
 }
 
-/// The moving droplet: completely clear Liquid Glass with no fill, no tint
-/// and no gradient. It sits above the tabs so its own lens magnifies and
-/// refraction-bends the icons and labels underneath, with a calm chromatic
-/// rim all the way round (no rainbow fill), and it stretches along the bar
-/// and thins slightly as the drag speeds up.
+/// The moving droplet: clear Liquid Glass with no fill, no tint and no
+/// gradient. It sits above the tabs so its own restrained lens gently bends
+/// the icons and labels underneath, with a neutral white rim all the way
+/// round and no rainbow or coloured prism. It stretches along the bar and
+/// thins slightly as the drag speeds up.
 class _SelectorPill extends StatelessWidget {
   final bool lifted;
 
@@ -445,18 +445,18 @@ class _SelectorPill extends StatelessWidget {
         child: LiquidGlass(
           key: const ValueKey('liquid-drop-lens'),
           radius: radius,
-          // Completely clear: no frost, no fill, no tint. A gentle zoom and
-          // an even rim band bend whatever icon or label passes under the
-          // drop, with a soft chromatic fringe and prism glow around the
-          // whole outline. No spectral band: the drop stays glass as it moves.
-          blur: 0,
-          zoom: 1.07,
-          refract: 20,
-          dispersion: 0.30,
-          rim: 0.62,
-          prism: 0.34,
-          saturate: 1.25,
-          turbulence: 0.35,
+          // Clear glass: no fill or tint, only a soft frost so the icons
+          // underneath stay readable. A gentle zoom and even rim bend
+          // whatever passes under the drop, with a neutral white highlight and
+          // only a whisper of dispersion. No rainbow, no coloured prism.
+          blur: 12,
+          zoom: 1.035,
+          refract: 14,
+          dispersion: 0.06,
+          rim: 0.58,
+          prism: 0.22,
+          saturate: 1.10,
+          turbulence: 0.12,
           rainbow: 0,
           child: DecoratedBox(
             decoration: BoxDecoration(

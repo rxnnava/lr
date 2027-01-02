@@ -8,9 +8,11 @@ import 'package:flutter/services.dart';
 import '../core/app_controller.dart';
 import '../theme.dart';
 
-/// Hosts the bottom tab bar as a real UIKit Liquid Glass view on iOS 26+.
+/// Hosts the bottom tab bar as a real UIKit Liquid Glass view on iOS 26+,
+/// styled like the Apple Books floating tab bar.
 ///
-/// iOS 26 and newer draw the bar with `UIGlassEffect`, so it gets Apple's own
+/// iOS 26 and newer draw the bar with `UIGlassEffect` (regular glass with a
+/// faint neutral shade and a clear selected-tab pill), so it gets Apple's own
 /// Liquid Glass material - refraction, lit edge and touch response - instead
 /// of the Flutter shader approximation. On every other platform, on older
 /// iOS, when Liquid Glass is turned off in Settings, or if the native side is
@@ -115,13 +117,16 @@ class _NativeGlassTabBarState extends State<NativeGlassTabBar> {
 
   Map<String, Object?> _params() {
     final c = context.lc;
+    // Apple Books-style hierarchy: the selected tab takes the accent colour,
+    // the others step back in a quieter ink.
+    final idle = c.isDark ? c.text.withValues(alpha: 0.74) : c.text.withValues(alpha: 0.62);
     return <String, Object?>{
       'tabs': <Map<String, Object?>>[
         for (final id in widget.tabs) <String, Object?>{'id': id, 'label': tabLabel(id)},
       ],
       'selected': widget.current,
-      'textColor': c.text.toARGB32(),
-      'subtextColor': c.subtext.toARGB32(),
+      'textColor': c.accent.toARGB32(),
+      'subtextColor': idle.toARGB32(),
       'dark': c.isDark,
       'pureBlack': c.pureBlack,
     };
